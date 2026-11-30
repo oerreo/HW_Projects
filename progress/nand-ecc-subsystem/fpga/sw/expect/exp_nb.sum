@@ -1,0 +1,7 @@
+# cond name levels alpha seed point rber nf fix_fe fix_undet fix_iters flt_fe flt_undet flt_iters nf_bch bch_fe bch_fail
+cond H1 1 1.400 501 0 2.6263e-03 200 0 0 421 0 0 421 200 0 0
+cond H2 1 1.600 501 1 5.4279e-03 200 0 0 709 0 0 701 200 0 0
+cond H3 1 1.700 501 2 7.1633e-03 200 0 0 1074 0 0 1060 200 33 33
+cond S1 7 1.900 507 0 1.1114e-02 200 0 0 565 0 0 556 0 0 0
+cond S2 7 2.000 507 1 1.3255e-02 200 0 0 701 0 0 687 0 0 0
+cond S3 7 2.100 507 2 1.5463e-02 200 3 0 1063 3 0 1035 0 0 0

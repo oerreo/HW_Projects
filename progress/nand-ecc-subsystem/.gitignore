@@ -1,6 +1,9 @@
 # third-party downloads and builds (data/scripts/fetch.sh, build_aff3ct.sh), never committed
 data/third_party/
+# generated test vector sets (model/tools/vec.sh; checksums in data/scripts/vec.sha256)
+data/vec/
 # build products
+fpga/sw/test/build/
 model/build/
 # job files and scratch outputs of long runs
 .job*
@@ -9,3 +12,5 @@ model/.job*
 model/run/
 model/results/*.ck
 model/results/aff/*.part
+# python bytecode (model/tools/fixref.py imports qclib during make test)
+__pycache__/

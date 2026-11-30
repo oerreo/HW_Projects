@@ -12,6 +12,7 @@ void *plat_alloc(size_t n);   /* zero-filled, NULL on failure */
 void plat_free(void *p);
 #ifdef PLAT_ARENA
 void plat_arena(void *mem, size_t n);
+size_t plat_arena_used(void);   /* bytes handed out since the last plat_arena (N3: memory budget) */
 #endif
 
 #endif

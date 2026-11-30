@@ -38,3 +38,13 @@
 - 결정(오케스트레이터): EXACT를 기본 규칙으로, IP1 기본 형식 (6,7,8), NMS 12/16, ET-A, 상한 레지스터 기본 20(`spec/scope.md` 결정 추가 2). BRAM36 [계산] 44.
 - 미확인: FER 1e-5 아래, 차수 2 열 실패 모드의 값 수준 추적, NAND frame에서 SAT 붕괴의 값 수준 추적, MSB/CSB page와 MLC 모델의 곡선, LUT 불일치 실험, offset을 모르는 상태의 read retry 탐색.
 - 다음: N3(test data 정리와 ARM baseline 프로그램), N4 시작 전 hierarchy 스펙.
+
+## 2026-11-30: N3 test data(G2)와 ARM baseline 프로그램  [notion: pending]
+- 한 일(hw-worker): golden kernel 경계 API(`model/src/gapi.c`: layer 단위, CNU, shifter, decoder 전체, DPI 형 대응 표), 벡터 생성기와 세트 25개(방향성 13종, random, 표 2종. 파일은 커밋하지 않고 checksum만), `data/README.md`(외부, 방향성, random 세 종류), ARM bare-metal baseline 프로그램 `fpga/sw/`(기능 검사와 kernel별 프로파일, 조건 H1~H3, S1~S3), 호스트 테스트, XSCT 스크립트, `fpga/README.md`, `docs/spec/measure.md`.
+- 결과 [측정, 수퍼바이저 재실행]: `make test` 기존 50항목과 새 API 9항목 failed 0, 결정성 PASS, 대조 PASS, 벡터 25개가 커밋된 checksum과 일치. 호스트 테스트 `HOSTTEST items=20 fail=0`.
+- agent 보고: 64비트와 `-m32` 6조건 frame 비교 3,900개 mismatch 0, 결함 주입 3종 검출, XSCT stub 15 시나리오 PASS. PC 프로파일(참고): hard 0.755 ms/frame(decoder 84.8%), +6 soft 1.890 ms(93.9%), read 경로에서 decoder 비중 0.983~0.994.
+- 새 사실 [측정, agent]: dual-diagonal 열 p1..p7의 같은 lane에 오류 7개를 사슬로 넣으면 hard 입력에서 상한 20에 실패(잔여 8 bit, 불만족 check 1개). 차수 2 열 실패 모드를 재현하는 방향성 frame(`d_deg2`). random 탐색 3,000 frame(+6 soft)에서는 parity 열에만 남는 실패 0개.
+- ARM 시간 [추정, 미측정]: decoder 5~10 ms/iteration, frame당 12~59 ms. N1의 추정보다 5~10배 느린 쪽(`measure.md` 10절). 보드 측정으로 대체할 값.
+- UNVERIFIED: ARM 컴파일, Xilinx API, XSCT 명령, float decoder의 ARM/PC bit 일치, 스택 크기. Vivado/XSCT는 실행하지 않음.
+- 미확인: 벡터 checksum은 이 서버의 libm 기준(채널 표가 double로 생성됨. 다른 libm에서 달라질 수 있음).
+- 다음: N4(IP1 hierarchy 스펙 검토 후 RTL).
