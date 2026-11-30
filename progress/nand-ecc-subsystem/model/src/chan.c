@@ -51,6 +51,12 @@ int chan_tlc(chan_t *c, const double mu[8], const double sig[8], double alpha)
   return alpha > 0 ? 0 : -1;
 }
 
+void chan_tlc_shift(chan_t *c, double d)
+{
+  int s;
+  for (s = 0; s < 8; s++) c->mu[s] -= d * s / 7.0;
+}
+
 void chan_free(chan_t *c)
 {
   int s;

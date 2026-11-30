@@ -1,6 +1,6 @@
 # 수치 규칙 (bit-exact): nand-ecc-subsystem C golden
 
-상태: N2 (2026-11-26). 이 문서는 `model/src/`의 정수 경로(채널 감지 샘플, LLR, 고정소수점 decoder, encoder)를 RTL과 ARM이 같은 출력을 내도록 고정한다. 문서와 코드가 다르면 코드가 틀린 것으로 보고 둘을 같은 커밋에서 고친다.
+상태: N2 (2026-11-26), N2b 갱신 (2026-11-27: 4.1 `aupd`, 4.4 phase 2). 이 문서는 `model/src/`의 정수 경로(채널 감지 샘플, LLR, 고정소수점 decoder, encoder)를 RTL과 ARM이 같은 출력을 내도록 고정한다. 문서와 코드가 다르면 코드가 틀린 것으로 보고 둘을 같은 커밋에서 고친다.
 
 - 검증: `model/tools/fixref.py`는 이 문서 4절만 보고 쓴 독립 Python 구현이다(R을 edge별로 저장하고 block 열마다 순환 shift를 명시적으로 수행, C는 압축 저장). `make test`의 `xcheck`가 C의 kernel 경계 trace(`tools/xdump.c`)와 모든 값을 비교한다(결과는 `docs/spec/n2_results.md` 1절).
 - 표기: 정수 나눗셈과 shift는 C99 의미. `>>`는 음이 아닌 값에만 쓴다.
@@ -50,6 +50,7 @@ q  = #{ j in 0..npt-1 : u >= T[s][j] }         (grid region 0..npt, uint8)
 | corr | NMS: `f(m) = (m * num) >> 4` (num/16, 내림), OMS: `f(m) = max(m - beta, 0)` | num 1..16, beta ≥ 0 |
 | iters | iteration 상한 | 1..63 |
 | et | 조기 종료: none, ET-A, ET-B | |
+| aupd | APP 갱신 규칙(4.4 phase 2): 0 = SAT(N2 규칙, 포화된 Q로 갱신), 1 = EXACT(포화 전 차이로 갱신) | 0, 1 |
 
 ### 4.2 상태
 - `APP[v]` (wa bit), check마다 압축 상태 `(f1, f2, idx, sgn)`: `f1 = f(min1)`, `f2 = f(min2)`(보정 후 크기, 0..f(mmax)), `idx` = min1의 edge 위치(check 안 0..dc-1), `sgn` = Q 부호의 XOR. edge마다 `sq[e]` = Q의 부호(1 = 음수).
@@ -76,9 +77,14 @@ check 상태 갱신(trace CN): `(f1, f2, idx, sgn) = (f(m1), f(m2), id, sg)`, `s
 phase 2 (같은 layer의 check마다, edge j):
 ```
 Rnew = R(e) from the new state             (trace RN)
-APP[var(e)] = sat(Q + Rnew, amax)          (trace LO)
+aupd = 0 (SAT):   APP[var(e)] = sat(Q + Rnew, amax)                (trace LO)
+aupd = 1 (EXACT): APP[var(e)] = sat((a - Rold) + Rnew, amax)       (a, Rold: phase 1의 같은 edge 값, 넓은 int)
 h = (APP < 0); 바뀌면 hard 갱신, changed = 1
 ```
+- 두 규칙은 Q가 포화되지 않은 edge(|a − Rold| ≤ mmax)에서 같다. 다른 것은 Q가 포화된 edge뿐이다.
+- SAT 규칙에서 APP는 "포화된 Q + 이번 R"만 기억하므로(|APP| ≤ mmax + f(mmax)), 포화로 잘린 양에는 다른 layer의 R 기여가 들어 있는데 그 layer는 다음 차례에 자기 R_old 전체를 다시 뺀다(APP ≠ ch + ΣR). 이것이 (w_ch, w_m) = (6, 6)과 (5, 6)의 불안정 원인이다(`n2b_results.md` 1절). EXACT 규칙은 APP가 amax에서 포화되지 않는 한 `APP = ch + Σ_e R_e`를 정확히 유지한다.
+- EXACT의 APP 포화: APP가 amax에서 잘리면 같은 종류의 손실이 APP 단에서 생긴다. `amax ≥ chmax + dv_max · f(mmax)`(m128 dv_max = 4)이면 APP는 절대 포화되지 않는다. 그보다 작은 w_a(예: w_m + 1)에서는 조기 종료 없이 오래 돌릴 때 드물게(N2b 시험에서 0.05% 이하) 붕괴가 생긴다(`n2b_results.md` 1.6).
+- HW 비용(EXACT): phase 2가 `a − Rold`(최대 `amax + f(mmax)`, w_a + 1 bit)를 써야 하므로 Q 버퍼를 w_m 대신 w_a + 1 bit로 두거나, a(w_a bit)와 Rold를 phase 2까지 보관한다.
 
 ### 4.5 조기 종료와 출력
 - ET-A: iteration 끝에 `hard`의 syndrome이 0이면 종료, ok = 1.

@@ -16,7 +16,7 @@ int policy_init(pol_t *p, const pol_cfg_t *cfg, const grid_t *g, const chan_t *n
     llr_build_hard(&p->lut[st], &p->rc[st], w, cfg->hardA);
   }
   for (k = 0; k < cfg->nsoft; k++, st++) {
-    if (rdcfg_make(&p->rc[st], g, cfg->soft_levels[k], cfg->dstep, NULL)) return -1;
+    if (rdcfg_make(&p->rc[st], g, cfg->soft_levels[k], cfg->dstep, cfg->soft_off)) return -1;
     llr_build(&p->lut[st], g, nominal, &p->rc[st], w, cfg->scale);
   }
   p->nst = st;

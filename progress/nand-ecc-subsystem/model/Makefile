@@ -12,7 +12,7 @@ CORE = plat rng code enc dec_ref dec_fix chan sense llr bch policy
 CORE_O = $(addprefix $(B)/,$(addsuffix .o,$(CORE)))
 HDRS = $(wildcard src/*.h) tools/io.h
 
-all: $(B)/t $(B)/fer $(B)/xdump $(B)/rtab $(B)/prof
+all: $(B)/t $(B)/fer $(B)/xdump $(B)/rtab $(B)/prof $(B)/dtr $(B)/pol
 
 $(B):
 	mkdir -p $(B)
@@ -26,8 +26,19 @@ $(B)/io.o: tools/io.c $(HDRS) | $(B)
 $(B)/t: tests/t.c $(B)/io.o $(CORE_O)
 	$(CC) $(TOOL_STD) $(CFLAGS) -o $@ tests/t.c $(B)/io.o $(CORE_O) -lm
 
-$(B)/fer: tools/fer.c $(B)/io.o $(CORE_O)
-	$(CC) $(TOOL_STD) $(CFLAGS) -o $@ tools/fer.c $(B)/io.o $(CORE_O) -lm
+$(B)/dexp.o: tools/dexp.c tools/dexp.h $(HDRS) | $(B)
+	$(CC) $(TOOL_STD) $(CFLAGS) -c $< -o $@
+
+$(B)/fer: tools/fer.c $(B)/io.o $(B)/dexp.o $(CORE_O)
+	$(CC) $(TOOL_STD) $(CFLAGS) -o $@ tools/fer.c $(B)/io.o $(B)/dexp.o $(CORE_O) -lm
+
+# read retry policy Monte Carlo
+$(B)/pol: tools/pol.c $(B)/io.o $(CORE_O)
+	$(CC) $(TOOL_STD) $(CFLAGS) -o $@ tools/pol.c $(B)/io.o $(CORE_O) -lm
+
+# N2b mechanism probe (experimental decoder variants, tools/dexp.c)
+$(B)/dtr: tools/dtr.c $(B)/io.o $(B)/dexp.o $(CORE_O)
+	$(CC) $(TOOL_STD) $(CFLAGS) -o $@ tools/dtr.c $(B)/io.o $(B)/dexp.o $(CORE_O) -lm
 
 $(B)/xdump: tools/xdump.c $(B)/io.o $(CORE_O)
 	$(CC) $(TOOL_STD) $(CFLAGS) -o $@ tools/xdump.c $(B)/io.o $(CORE_O) -lm

@@ -19,7 +19,10 @@ typedef struct {
   int oms_beta; /* OMS offset in LSB */
   int iters;    /* iteration limit 1..63 */
   int et;       /* DF_ET_NONE, DF_ET_A, DF_ET_B */
+  int aupd;     /* APP update rule (numeric.md 4.4): DF_AUPD_SAT (0, N2 rule) APP = sat_a(sat_m(APP - R_old) + R_new);
+                   DF_AUPD_EXACT (1) APP = sat_a((APP - R_old) + R_new), Q saturated only for the check node */
 } dfix_cfg_t;
+enum { DF_AUPD_SAT = 0, DF_AUPD_EXACT = 1 };
 
 /* dump hook events (kernel boundaries, numeric.md 5) */
 enum {

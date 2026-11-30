@@ -9,7 +9,7 @@ NAND/SSD용 ECC 서브시스템 전체(채널 모델, LLR 생성, LDPC encoder/d
 | N0 | 서베이(G0): 오류 모델, SSD ECC, 공개 code 행렬, decoder 구조와 FPGA 사례, 범위 제안 | `survey/survey.md`, 출처 확인 구분 | 완료 (2026-11-24) |
 | N1 | 범위와 시스템 스펙(G0): code 구성(QC-LDPC, 구성 알고리즘과 girth/rank 검증), 채널 모델과 LLR 형식, decoder 알고리즘과 고정소수점 형식의 후보, IP 분할과 자원 계산, HW/SW 인터페이스 초안, test data 계획, 측정 계획 | `spec/scope.md`, `spec/code.md`, `spec/channel.md`, 열린 결정 목록과 권고. 오케스트레이터 검토 후 확정 | 완료 (2026-11-25). 주 code `model/code/qc_m128.txt`: 4-cycle 0, girth 6, rank 1024, encoding 1,000/1,000 (수퍼바이저 재실행). 열린 결정 23개 확정(`spec/scope.md` 11절) |
 | N2 | C 전체 구현(G1): code 생성기, encoder, 채널 모델(MLC 해석, TLC fit), LLR 생성, decoder(float BP/min-sum 참조, 고정소수점 layered min-sum), BCH, FER 시뮬레이터 | 외부 기준(CCSDS C2, 802.3an 행렬과 오픈소스 참조 구현)과 교차 검증, 자체 code의 FER 곡선, 단위 테스트 | 완료 (2026-11-27, G1). `make test` 49항목 PASS, 결정성 PASS, 고정소수점 독립 구현 대조 mismatch 0 (수퍼바이저 재실행). 외부 기준(802.3an, CCSDS C2, 오픈소스 참조 구현) 비교는 통계 오차 안(agent 보고, `spec/n2_results.md`). FER 1e-5 아래는 미확인 |
-| N2b | 형식 평가: LLR 비트폭 4/5/6, 감지 레벨 수, normalized/offset min-sum 계수, iteration 수, 조기 종료 | 형식 결정과 근거(FER 손실 대 비용) | 대기 |
+| N2b | 형식 평가: LLR 비트폭 4/5/6, 감지 레벨 수, normalized/offset min-sum 계수, iteration 수, 조기 종료 | 형식 결정과 근거(FER 손실 대 비용) | 완료 (2026-11-30). (6,6) 불안정의 원인 확인(layered APP 갱신에서 포화된 Q를 쓰면 정보가 두 번 지워짐), APP 갱신 규칙 EXACT 추가. `make test` 50항목 PASS, 대조 12구성 mismatch 0 (수퍼바이저 재실행). IP1 기본 형식 확정(`spec/scope.md` 결정 추가 2) |
 | N3 | Test data(G2)와 ARM baseline 프로그램, 프로파일 방법 | `data/README.md`, baseline 실행 파일(사용자 보드 실행) | 대기 |
 | N4 | IP(G3/G4): bottom-up, 모듈마다 golden 대비 mismatch 0. decoder(스케줄러와 메모리는 RTL, node datapath는 RTL 또는 HLS 비교), LLR 생성, encoder | 모듈별 회귀 통과 | 대기 |
 | N5 | 시스템 통합(G5): AXI wrapper, 드라이버, 시스템 TB, Vivado/XSCT 스크립트 | 시스템 TB에서 golden과 일치, 사용자 빌드 요청 | 대기 |

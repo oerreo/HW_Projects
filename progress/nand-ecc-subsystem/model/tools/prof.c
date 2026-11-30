@@ -39,7 +39,7 @@ int main(void)
     grid_t g;
     rdcfg_t rc;
     llrlut_t L;
-    dfix_cfg_t fc = {6, 7, 8, DF_NMS, 12, 0, 20, DF_ET_A};
+    dfix_cfg_t fc = {6, 7, 8, DF_NMS, 12, 0, 20, DF_ET_A, DF_AUPD_SAT};
     dref_cfg_t rcf = {DR_NMS, 1, 20, 0.75, 0, 1};
     dfix_t df;
     dref_t dr;

@@ -16,7 +16,7 @@
 | 셀 독립 | v1은 셀끼리 독립(i.i.d. given state). CCI는 victim 셀 분포에 평균적으로만 반영한다(2.3절) |
 
 ### 1.1 Gray 매핑
-- **MLC** [R4] Example 2.1: state E, P1, P2, P3 = 11, 10, 00, 01. 비트 순서(어느 쪽이 upper/lower page인가)는 서베이에 없음 → **미확인**. v1 가정: 앞 비트 = upper(MSB) page, 뒤 비트 = lower(LSB) page [추정]. 그러면 lower page 경계 1개(P1|P2), upper page 경계 2개(E|P1, P2|P3).
+- **MLC** [R4] Example 2.1: state E, P1, P2, P3 = 11, 10, 00, 01. 어느 비트가 upper/lower page인가는 서베이에 없음 → **미확인**. 구현(`model/src/chan.c`, N2b에서 문장 정정): **경계가 1개인 비트 = lower page**, 경계가 2개인 비트 = upper page [추정: 일반적인 MLC 배치]. 위 Gray에서 앞 비트(1,1,0,0)가 경계 1개(P1|P2)이므로 앞 비트 = lower page(코드 page 0), 뒤 비트(1,0,0,1)가 경계 2개(E|P1, P2|P3)이므로 뒤 비트 = upper page(코드 page 1). (N1 초안의 "앞 비트 = upper" 문장은 이 Gray 표와 모순이라 고쳤다.)
 - **TLC** [R5] Table 1 (P0..P7): MSB 1,0,0,1,1,0,0,1 / CSB 1,1,0,0,0,0,1,1 / LSB 1,1,1,1,0,0,0,0. page별 hard 경계: LSB R3(P3|P4), CSB R1, R5, MSB R0, R2, R4, R6 → hard read 1/2/4회 [R5 표에서 도출, 서베이 1.2(c)].
 
 ## 2. 모델 A: MLC 해석 모델 ([R3] Example 2.1, 보조로 [R4])
@@ -114,6 +114,12 @@ Vth | state s, (P/E, retention)  ~  N(μ_s(PE, t), (α · σ_s(PE, t))²)
 - retry k(k = 1..K)는 page의 각 경계 R_b를 `R_b + Δ_{b,k}`로 옮겨 hard read를 다시 한다. Δ 표는 C에서 각 (P/E, retention) 조건의 최적 교점과 기본 기준 전압의 차이로 [계산]해 만든다.
 - 문헌의 retry 정책(ROR [R8], PR²/AR² [R11])은 원리 참고용이다. 그 논문들의 offset 값은 서베이에 없음 → **미확인**.
 
+### 4.3 read retry 실험 knob: 분포 평균 이동 d (자체 parameter, N2b)
+- 문헌 표([R5] A1~A3) 범위에서는 최적 기준 전압이 조건 사이에 격자 1 step 미만으로만 움직여(`n2_results.md` 7절) read retry가 할 일이 없다. 그래서 retry 실험용으로 **이 프로젝트가 정한 knob** d를 둔다. 문헌 조건이 아니며 결과에는 항상 "자체 knob d"로 표시한다.
+- 정의(`chan_tlc_shift`, TLC): `μ_s ← μ_s − d · s / 7` (s = 0..7, P0 고정, 프로그램 레벨이 높을수록 많이 내려감). 전하 손실이 프로그램 Vth에 비례한다는 모델 A의 retention 형태(2.1절 μd ∝ x − x0')를 흉내 낸 것이다 [추정]. σ는 바꾸지 않는다.
+- 사용: 기준 전압 ref0는 **이동 전 분포**의 최적점(지난 조건에 맞춘 기준 전압)으로 두고 감지 격자를 그 중심에 놓는다. 실제 분포는 d만큼 내려가 있으므로 ref0에서의 hard read는 raw BER이 높고, retry offset(격자 step 단위, 음수 = 아래로)이 최적점에 가까워지면 raw BER이 내려간다. LSB page 경계(P3|P4)는 약 `d · 3.5 / 7 = d/2`만큼 이동한다.
+- 격자: 이동을 담으려고 policy 실험은 경계당 21점(±10 step)을 쓴다(`npt ≤ 63`이라 LSB/CSB에서 가능, MSB는 15점 이하).
+
 ## 5. LLR 생성 (LUT)
 
 ### 5.1 식
@@ -138,9 +144,9 @@ TLC LSB page, P/E 500 15일 표, α = 1.5, +6 레벨(R3 + jδ, j = −3..3, δ =
 | 모델 | knob | 연속 여부 |
 |---|---|---|
 | A (MLC) | N(P/E), t(retention h), CCI 강도 s([R4]식) | 연속. 식이 N, t의 함수 |
-| B (TLC) | 표 격자(P/E, retention) + α(σ scale) + 선택: 평균 이동 β(이웃 격자 사이 선형 보간) | 격자 + α 연속 |
+| B (TLC) | 표 격자(P/E, retention) + α(σ scale) + 평균 이동 d(4.3절, read retry 실험용) | 격자 + α, d 연속 |
 - FER 곡선의 x축은 knob 자체가 아니라 **그 조건의 hard read raw BER**(해석적 계산값, C에서 Monte Carlo로 교차 확인)로 둔다. 모델과 page가 달라도 같은 축에서 비교할 수 있다.
-- α와 β는 이 프로젝트가 만든 보간 knob이라 문헌 조건이 아니다. 문서와 그림에 "α = 1.5 (문헌 격자 밖)"처럼 표시한다.
+- α와 d는 이 프로젝트가 만든 knob이라 문헌 조건이 아니다. 문서와 그림에 "α = 1.5 (문헌 격자 밖)"처럼 표시한다.
 
 ## 7. 난수 발생기 (C와 PL bit-exact)
 

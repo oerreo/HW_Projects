@@ -2,9 +2,9 @@
  * state, R_new, APP write-back, iteration end). Used by tools/fixref.py (independent Python
  * implementation of docs/spec/numeric.md) and later by the RTL test benches. No arguments; CFG keys:
  *   code, tlc_tab, out, seed, frames, alpha, levels (3, 5, 7), dstep, scale,
- *   dfix "wc wm wa corr(0 NMS, 1 OMS) nms_num oms_beta iters et(0 none, 1 A, 2 B)"
+ *   dfix "wc wm wa corr(0 NMS, 1 OMS) nms_num oms_beta iters et(0 none, 1 A, 2 B) [aupd(0 sat, 1 exact)]"
  * Text format (one record per line):
- *   C <wc> <wm> <wa> <corr> <num> <beta> <iters> <et>     decoder config
+ *   C <wc> <wm> <wa> <corr> <num> <beta> <iters> <et> <aupd>   decoder config
  *   F <frame>                                              frame start
  *   LLR <n values>                                         decoder input (int8)
  *   LI <iter> <layer> <lane_in...>                         APP after the read shifter, layer edge order
@@ -70,8 +70,9 @@ int main(void)
   int fr, i, nfr;
   long seed;
   if (cfg_load() || io_code(&c, cfg_s("code", "")) || !c.ddiag) { fprintf(stderr, "config/code\n"); return 1; }
-  if (sscanf(cfg_s("dfix", ""), "%d %d %d %d %d %d %d %d", &fc.wc, &fc.wm, &fc.wa, &fc.corr, &fc.nms_num,
-             &fc.oms_beta, &fc.iters, &fc.et) != 8 || dfix_init(&df, &c, &fc)) { fprintf(stderr, "dfix\n"); return 1; }
+  memset(&fc, 0, sizeof fc);
+  if (sscanf(cfg_s("dfix", ""), "%d %d %d %d %d %d %d %d %d", &fc.wc, &fc.wm, &fc.wa, &fc.corr, &fc.nms_num,
+             &fc.oms_beta, &fc.iters, &fc.et, &fc.aupd) < 8 || dfix_init(&df, &c, &fc)) { fprintf(stderr, "dfix\n"); return 1; }
   tab = io_read(cfg_s("tlc_tab", ""), NULL);
   if (!tab || chan_tlc_lookup(tab, 15, 500, mu, sg) || chan_tlc(&ch, mu, sg, cfg_d("alpha", 2.4))) return 1;
   grid_build(&g, &ch, 0, 15, 2.0, NULL);
@@ -84,7 +85,8 @@ int main(void)
   u = calloc(c.n, 1); cw = calloc(c.n, 1); q = calloc(c.n, 1); lq = calloc(c.n, 1);
   nfr = (int)cfg_i("frames", 10);
   seed = cfg_i("seed", 5);
-  fprintf(f, "C %d %d %d %d %d %d %d %d\n", fc.wc, fc.wm, fc.wa, fc.corr, fc.nms_num, fc.oms_beta, fc.iters, fc.et);
+  fprintf(f, "C %d %d %d %d %d %d %d %d %d\n", fc.wc, fc.wm, fc.wa, fc.corr, fc.nms_num, fc.oms_beta, fc.iters, fc.et,
+          fc.aupd);
   for (fr = 0; fr < nfr; fr++) {
     rng_t r;
     int ok;

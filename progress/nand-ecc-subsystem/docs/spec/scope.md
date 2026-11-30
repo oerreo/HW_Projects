@@ -297,3 +297,11 @@ FER loop 모드: data PRNG → `ldpc_enc` → `chan_emu` → `llr_gen` → `ldpc
 - C3(girth 6): FER 1e-5 이상에서는 floor 징후 없음. 그 아래는 보지 못했으므로 판단 보류. PL 채널 에뮬레이터(D8)로 보드에서 본다.
 - `channel.md` 1.1의 MLC 비트 순서 문장은 Gray 매핑과 모순되므로 구현("경계가 1개인 page = lower")에 맞춰 고친다(N2b에서 문서 수정).
 - read retry 실험용 knob: 문헌 표 범위에서는 최적 기준 전압 이동이 1 step 미만이라 별도 knob(분포 평균 이동)을 자체 parameter로 둔다. 자체 parameter임을 결과에 표시한다.
+
+### 결정 추가 2 (2026-11-30, N2b 결과 반영. 근거 `n2b_results.md`)
+- APP 갱신 규칙: EXACT(`APP = sat_a((APP_in - R_old) + R_new)`, 포화 전 차이 사용)를 IP1과 golden의 기본으로 한다. N2의 SAT 규칙(포화된 Q에 R_new를 더함)은 layered 갱신에서 잘린 양을 다른 layer가 다시 빼 정보가 두 번 지워지고, 포화 영역에서 붕괴(수천 비트 반전, 정보 비트 전체가 반전된 codeword로 수렴)를 일으킨다. SAT는 비교와 회귀용 parameter(`AUPD = 0`)로만 남긴다.
+- IP1 기본 형식: (w_ch, w_m, w_a) = (6, 7, 8), normalized min-sum 계수 12/16, 조기 종료 ET-A, iteration 상한은 레지스터(기본 20), hard 입력 크기 15, soft LLR LUT scale 3.
+- parameter로 남길 것: `AUPD`, `W_CH/W_M/W_A`((5, 6, 7)은 면적 옵션), `ET` A/B, NMS 계수 12/13, `ITER_MAX`. (4, 5, 6), offset min-sum, w_m = w_ch는 쓰지 않는다.
+- 형식 결정 기준을 FER 1e-2의 손실에서 FER 1e-4 근처의 오류 수 비교로 바꾼다((4, 5, 6)이 1e-2에서는 3~4% 손실이지만 1e-4 근처에서 3~5배 나쁨).
+- HW 영향 [계산]: EXACT는 Q 버퍼에 포화 전 차이(w_a + 1 bit)를 실어야 해서 BRAM36이 41에서 44로 는다. N4에서 메모리 구조를 이 값으로 다시 계산한다.
+- 남기는 위험: (a) APP 포화가 가능한 폭에서는 조기 종료 없이 오래 돌릴 때 드문 붕괴(0.05% 이하)가 남는다. ET-A 운용이 전제이며, 시험 모드용으로 w_a 여유 bit를 parameter로 둔다. (b) 차수 2 열(dual-diagonal)에 1~2 bit가 남는 두 번째 실패 모드가 있다(값 수준 추적은 안 함). C3과 함께 PL 채널 에뮬레이터의 깊은 FER에서 본다. (c) 이 code는 정보 비트 전체가 1인 weight 8,192 codeword를 가진다(모든 check의 정보 block 수가 짝수). 최소 거리와는 무관하지만 붕괴 때 수렴하는 지점이므로 undetected 계수를 IP의 시험 모드에서 관측할 수 있게 한다.

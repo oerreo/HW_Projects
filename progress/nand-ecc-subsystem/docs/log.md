@@ -26,3 +26,15 @@
 - 미확인: FER 1e-5 아래(error floor), MLC 모델과 MSB/CSB page의 곡선, read retry 정책의 곡선, 참조 구현과의 frame 단위 비교, 외부 파일의 재배포 조건(저장소에 넣지 않음).
 - 기록상 주의: N2 파일 대부분은 검수 전에 문서 커밋 `ddcc0d9`에 함께 들어갔다(오케스트레이터가 `git add -A`로 범위를 넓게 잡은 실수). 검수는 이 항목의 재실행으로 사후에 했다. 함께 들어간 `__pycache__`는 제거.
 - 다음: N2b(형식 평가와 (6,6) 불안정 분석), N3(ARM baseline).
+
+## 2026-11-30: N2b 형식 평가와 (6,6) 불안정의 원인  [notion: pending]
+- 원인(hw-worker, 값 수준 추적과 변형 실험): layered 갱신에서 `APP = sat_a(sat_m(APP - R_old) + R_new)`를 쓰면, Q가 포화된 edge에서 잘린 양(다른 layer들의 R 기여)을 그 layer들이 자기 차례에 다시 빼서 저장 APP이 `ch + ΣR`보다 작아진다. 포화 영역에서 한 check의 R이 약해지면 |Q|가 무너지고 그것이 이웃 약 33개의 R을 낮추는 되먹임으로 한 iteration에 수천 비트가 뒤집힌다. 추적 예(AWGN 4.2 dB): 오류 수 75, 27, 4, 1, 6, 8,200. 맞는 비트의 정확한 값은 85에서 48로 양수인데 저장 APP은 51에서 -3으로 내려감.
+- 변형 실험(agent 보고, FE(undetected), AWGN 20,000 frame / NAND hard 5,000 frame): 기준 (6,6,8) 132(76) / 391(108). 포화 전 차이로 갱신(EXACT) 0 / 0. 고정소수점 flooding 0 / 0. 포화 대칭 방식, 반올림 방식은 무관. undetected 11개는 모두 보낸 codeword와 거리 8,192(정보 비트 전체 반전 codeword).
+- (6,7,8) SAT도 같은 메커니즘을 가짐: 조기 종료 없이 40 iteration을 돌리면 맞게 수렴한 frame의 16~92%가 무너짐. EXACT는 0~2개.
+- 구현: `dec_fix`에 `aupd`(0 SAT, 1 EXACT) 추가, `numeric.md` 4절 갱신, 독립 Python 구현과 대조 구성 12개. `fer.c`의 checkpoint 경쟁 버그 수정(중단 조건 두 개가 같은 frame에서 걸리면 재개 실행이 frame 하나를 더 처리).
+- 결과 [측정, 수퍼바이저 재실행]: `make test` 50항목 failed 0, 결정성 PASS, 대조 12구성 mismatch 0. 새 항목: SAT (6,6,8) 오류 17(undetected 3), EXACT (6,6,7) 0.
+- 형식 평가(agent 보고, TLC P/E 3000, 30일, LSB): FER 1e-4 근처 오류 수(약 32만~38만 frame): hard에서 float 36, (6,7,8) EXACT 39, SAT 46, (5,6,7) 99, (4,5,6) 116. +6 soft에서 float 46, (6,7,8) EXACT 50, SAT 63, (5,6,7) 55, (4,5,6) 252. iteration 상한 10은 상한 20 대비 FER 2.4~5.3배. 오류 50개 미달인 점 있음(39, 32).
+- read retry(agent 보고, 자체 knob으로 경계 약 2 step 이동): raw BER 9.2e-3에서 평균 read 1.55, 1.33e-2에서 5.06(FER 0 / 15,458), 1.55e-2에서 FER 7.6e-5, 2.0e-2에서 0.44.
+- 결정(오케스트레이터): EXACT를 기본 규칙으로, IP1 기본 형식 (6,7,8), NMS 12/16, ET-A, 상한 레지스터 기본 20(`spec/scope.md` 결정 추가 2). BRAM36 [계산] 44.
+- 미확인: FER 1e-5 아래, 차수 2 열 실패 모드의 값 수준 추적, NAND frame에서 SAT 붕괴의 값 수준 추적, MSB/CSB page와 MLC 모델의 곡선, LUT 불일치 실험, offset을 모르는 상태의 read retry 탐색.
+- 다음: N3(test data 정리와 ARM baseline 프로그램), N4 시작 전 hierarchy 스펙.

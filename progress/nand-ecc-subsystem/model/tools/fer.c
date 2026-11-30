@@ -17,6 +17,7 @@
  *   decs <list>                  decoder specs separated by spaces, e.g.
  *       ref:spa:flood:it=100  ref:spa:layer:it=50  ref:nms:layer:a=0.75:it=20  ref:oms:flood:b=0.5:it=20
  *       fix:w=6,6,8:nms=12:it=20:et=a  fix:w=6,6,8:oms=1:it=20:et=b    bch (BCH t=73 on the same channel)
+ *       exp:<fix keys>:appw=1:rcap=15:rnd=1:asym:flood   experimental variants (tools/dexp.h, N2b)
  *   stop_dec <i>                 decoder index whose error count stops a point [0]
  *   max_fe, max_frames, max_sec  stop rules per point [50, 1e9, 1e9]
  *   seed                         [1]
@@ -38,23 +39,32 @@
 #include "../src/llr.h"
 #include "../src/rng.h"
 #include "../src/sense.h"
+#include "dexp.h"
 
-#define MAXD 8
+#define MAXD 14
 #define MAXP 64
 
 typedef struct {
   char spec[96];
-  int kind;      /* 0 ref, 1 fix, 2 bch */
+  int kind;      /* 0 ref, 1 fix, 2 bch, 3 exp (tools/dexp.c variants) */
   dref_cfg_t rc;
   dfix_cfg_t fc;
   dref_t dr;
   dfix_t df;
+  dexp_cfg_t xc;
+  dexp_t dx;
+  int own;       /* 1: own LLR table (sc= soft LUT scale, A= hard magnitude, width = wc) */
+  double sc;
+  int A;
+  llrlut_t lut;
 } dec_t;
 
 typedef struct {
-  long frames, fe, fe_info, undet, be_info, iters, fe_ok;
+  long frames, fe, fe_info, undet, be_info, iters, fe_ok, itmax_ok;   /* itmax_ok: max iterations of an ok frame */
   long cls_err[3];        /* residual bit errors in failed frames: info, p0, dual-diagonal columns */
   long hist[6];           /* residual weight of failed frames: 1-2, 3-5, 6-10, 11-20, 21-50, >50 */
+  long okh[64], udh[64];  /* ok frames (correct / undetected) by iterations used: FER at a lower
+                             iteration cap L = 1 - sum_{i<=L} okh[i] / frames + sum_{i<=L} udh[i] / frames */
   double t_dec;
 } cnt_t;
 
@@ -85,8 +95,8 @@ static int parse_dec(dec_t *d, const char *s)
     }
     return 0;
   }
-  if (!strcmp(tok, "fix")) {
-    d->kind = 1;
+  if (!strcmp(tok, "fix") || !strcmp(tok, "exp")) {
+    d->kind = !strcmp(tok, "fix") ? 1 : 3;
     d->fc.wc = 6; d->fc.wm = 6; d->fc.wa = 8; d->fc.corr = DF_NMS; d->fc.nms_num = 12;
     d->fc.iters = 20; d->fc.et = DF_ET_A;
     while ((tok = strtok_r(NULL, ":", &sv))) {
@@ -97,8 +107,17 @@ static int parse_dec(dec_t *d, const char *s)
       else if (!strcmp(tok, "et=a")) d->fc.et = DF_ET_A;
       else if (!strcmp(tok, "et=b")) d->fc.et = DF_ET_B;
       else if (!strcmp(tok, "et=none")) d->fc.et = DF_ET_NONE;
+      else if (!strncmp(tok, "aupd=", 5)) d->fc.aupd = atoi(tok + 5);
+      else if (!strncmp(tok, "sc=", 3)) { d->own = 1; d->sc = atof(tok + 3); }
+      else if (!strncmp(tok, "A=", 2)) { d->own = 1; d->A = atoi(tok + 2); }
+      else if (d->kind == 3 && !strncmp(tok, "appw=", 5)) d->xc.appw = atoi(tok + 5);
+      else if (d->kind == 3 && !strncmp(tok, "rcap=", 5)) d->xc.rcap = atoi(tok + 5);
+      else if (d->kind == 3 && !strncmp(tok, "rnd=", 4)) d->xc.rnd = atoi(tok + 4);
+      else if (d->kind == 3 && !strcmp(tok, "asym")) d->xc.asym = 1;
+      else if (d->kind == 3 && !strcmp(tok, "flood")) d->xc.flood = 1;
       else return -1;
     }
+    d->xc.f = d->fc;
     return 0;
   }
   return -1;
@@ -139,7 +158,7 @@ int main(void)
   double pts[MAXP];
   int npts, nd = 0, p, i, use_genc = 0, have_bch = 0, n, k, chan_kind;
   const char *cpath, *cs, *outp, *ckp;
-  char decs[1024], *tok, *sv;
+  char decs[2048], *tok, *sv;
   long max_fe, max_frames, seed;
   double max_sec, run_sec, ck_sec, t_run0;
   uint8_t *u, *cw, *hard, *q, *ub, *cb, *qb;
@@ -184,6 +203,7 @@ int main(void)
     if (parse_dec(&dec[nd], tok)) { fprintf(stderr, "bad decoder spec %s\n", tok); return 1; }
     if (dec[nd].kind == 0 && dref_init(&dec[nd].dr, &code, &dec[nd].rc)) return 1;
     if (dec[nd].kind == 1 && dfix_init(&dec[nd].df, &code, &dec[nd].fc)) { fprintf(stderr, "dfix_init failed\n"); return 1; }
+    if (dec[nd].kind == 3 && dexp_init(&dec[nd].dx, &code, &dec[nd].xc)) { fprintf(stderr, "dexp_init failed\n"); return 1; }
     if (dec[nd].kind == 2) {
       if (chan_kind == 0) { fprintf(stderr, "bch needs a NAND channel\n"); return 1; }
       if (!have_bch && bch_init(&bch, 14, 0x4443, 73, 8192)) { fprintf(stderr, "bch init failed\n"); return 1; }
@@ -207,10 +227,15 @@ int main(void)
       if (fscanf(f, "ckpt %d %ld %d %ld", &start_pt, &start_frame, &nd2, &start_hard) == 4 && nd2 == nd) {
         for (d2 = 0; d2 < nd; d2++) {
           cnt_t *c = &start_cnt[d2];
-          if (fscanf(f, "%ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %lf", &c->frames, &c->fe,
+          if (fscanf(f, "%ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %lf %ld", &c->frames, &c->fe,
                      &c->fe_info, &c->undet, &c->be_info, &c->iters, &c->fe_ok, &c->cls_err[0], &c->cls_err[1],
                      &c->cls_err[2], &c->hist[0], &c->hist[1], &c->hist[2], &c->hist[3], &c->hist[4], &c->hist[5],
-                     &c->t_dec) != 17) { start_pt = 0; start_frame = 0; memset(start_cnt, 0, sizeof start_cnt); break; }
+                     &c->t_dec, &c->itmax_ok) != 18) { start_pt = 0; start_frame = 0; memset(start_cnt, 0, sizeof start_cnt); break; }
+          {
+            int h, bad = 0;
+            for (h = 0; h < 64 && !bad; h++) bad = fscanf(f, "%ld %ld", &c->okh[h], &c->udh[h]) != 2;
+            if (bad) { start_pt = 0; start_frame = 0; memset(start_cnt, 0, sizeof start_cnt); break; }
+          }
         }
         fprintf(stderr, "resume point %d frame %ld\n", start_pt, start_frame);
       }
@@ -258,6 +283,12 @@ int main(void)
       if (lev == 1) llr_build_hard(&lut, &rc, w, (int)cfg_i("hardA", 15));
       else llr_build(&lut, &grid, &chn, &rc, w, cfg_d("lut_scale", 2.0));
       llr_build_hard(&luth, &rch, w, (int)cfg_i("hardA", 15));
+      for (i = 0; i < nd; i++) {
+        dec_t *dd = &dec[i];
+        if (!dd->own) continue;
+        if (lev == 1) llr_build_hard(&dd->lut, &rc, dd->fc.wc, dd->A ? dd->A : (int)cfg_i("hardA", 15));
+        else llr_build(&dd->lut, &grid, &chn, &rc, dd->fc.wc, dd->sc > 0 ? dd->sc : cfg_d("lut_scale", 2.0));
+      }
       rb_ana = rber_analytic(&grid, &ch, &rch);
       rb_tab = rber_table(&grid, &rch);
       if (p == start_pt && start_frame == 0) {
@@ -266,6 +297,13 @@ int main(void)
         fprintf(fo, " lut");
         for (i = 0; i < rc.nreg; i++) fprintf(fo, " %d", lut.lut[i]);
         fprintf(fo, "\n");
+        for (i = 0; i < nd; i++) {
+          int j;
+          if (!dec[i].own) continue;
+          fprintf(fo, "# pt %g dec%d lut", x, i);
+          for (j = 0; j < rc.nreg; j++) fprintf(fo, " %d", dec[i].lut.lut[j]);
+          fprintf(fo, "\n");
+        }
       }
     }
     if (p == start_pt) { memcpy(cnt, start_cnt, sizeof cnt); hard_err = start_hard; }
@@ -330,14 +368,24 @@ int main(void)
         if (dec[d].kind == 0) {
           ok = dref_decode(&dec[d].dr, lf, hard);
           c->iters += dec[d].dr.iters_used;
+          if (ok && dec[d].dr.iters_used > c->itmax_ok) c->itmax_ok = dec[d].dr.iters_used;
         } else {
           if (chan_kind == 0) {
             const double sc = awgn_scale;
             for (i = 0; i < n; i++) lq[i] = (int8_t)llr_quant(lf[i], sc, dec[d].fc.wc);
+          } else if (dec[d].own) llr_map(&dec[d].lut, q, n, lq);
+          else llr_map(&lut, q, n, lq);
+          if (dec[d].kind == 1) {
+            ok = dfix_decode(&dec[d].df, lq);
+            memcpy(hard, dec[d].df.hard, (size_t)n);
+            c->iters += dec[d].df.iters_used;
+            if (ok && dec[d].df.iters_used > c->itmax_ok) c->itmax_ok = dec[d].df.iters_used;
+          } else {
+            ok = dexp_decode(&dec[d].dx, lq);
+            memcpy(hard, dec[d].dx.hard, (size_t)n);
+            c->iters += dec[d].dx.iters_used;
+            if (ok && dec[d].dx.iters_used > c->itmax_ok) c->itmax_ok = dec[d].dx.iters_used;
           }
-          ok = dfix_decode(&dec[d].df, lq);
-          memcpy(hard, dec[d].df.hard, (size_t)n);
-          c->iters += dec[d].df.iters_used;
         }
         c->t_dec += io_now() - t1;
         c->frames++;
@@ -347,6 +395,12 @@ int main(void)
         c->be_info += nei;
         if (nei) c->fe_info++;
         if (ok) c->fe_ok++;
+        {
+          int iu = dec[d].kind == 0 ? dec[d].dr.iters_used : dec[d].kind == 1 ? dec[d].df.iters_used : dec[d].dx.iters_used;
+          if (iu > 63) iu = 63;
+          if (ok && !nerr) c->okh[iu]++;
+          if (ok && nerr) c->udh[iu]++;
+        }
         if (nerr) {
           c->fe++;
           if (ok) c->undet++;
@@ -362,7 +416,8 @@ int main(void)
         int si = (int)cfg_i("stop_dec", 0);
         double now = io_now();
         if (cnt[si].fe >= max_fe || cnt[si].frames >= max_frames || now - t0 >= max_sec) stop = 1;
-        if (now - t_run0 >= run_sec) stop = 2;
+        /* a finished point (stop 1) is written out first; run_sec then stops at the next point */
+        if (now - t_run0 >= run_sec && stop != 1) stop = 2;
         if (ckp && (stop || now - t_ck >= ck_sec)) {
           FILE *fc = fopen(ckp, "w");
           int d;
@@ -371,9 +426,14 @@ int main(void)
             fprintf(fc, "ckpt %d %ld %d %ld\n", stop == 1 ? p + 1 : p, stop == 1 ? 0L : f + 1, nd, stop == 1 ? 0L : hard_err);
             for (d = 0; d < nd; d++) {
               cnt_t *c = stop == 1 ? &(cnt_t){0} : &cnt[d];
-              fprintf(fc, "%ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %.6f\n", c->frames, c->fe,
+              fprintf(fc, "%ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %.6f %ld\n", c->frames, c->fe,
                       c->fe_info, c->undet, c->be_info, c->iters, c->fe_ok, c->cls_err[0], c->cls_err[1],
-                      c->cls_err[2], c->hist[0], c->hist[1], c->hist[2], c->hist[3], c->hist[4], c->hist[5], c->t_dec);
+                      c->cls_err[2], c->hist[0], c->hist[1], c->hist[2], c->hist[3], c->hist[4], c->hist[5], c->t_dec,
+                      c->itmax_ok);
+              {
+                int h;
+                for (h = 0; h < 64; h++) fprintf(fc, "%ld %ld%c", c->okh[h], c->udh[h], h == 63 ? '\n' : ' ');
+              }
             }
             fclose(fc);
           }
@@ -400,6 +460,16 @@ int main(void)
                 c->frames ? (double)c->iters / c->frames : 0, c->frames ? 1e3 * c->t_dec / c->frames : 0,
                 c->cls_err[0], c->cls_err[1], c->cls_err[2], c->hist[0], c->hist[1], c->hist[2], c->hist[3],
                 c->hist[4], c->hist[5]);
+        if (dec[d].kind != 2) {
+          int h, hm = 0;
+          fprintf(fo, " itmax_ok %ld okh", c->itmax_ok);
+          for (h = 0; h < 64; h++) if (c->okh[h] || c->udh[h]) hm = h;
+          if (!hm) fprintf(fo, " -");
+          for (h = 1; h <= hm; h++) fprintf(fo, "%c%ld", h == 1 ? ' ' : ',', c->okh[h]);
+          fprintf(fo, " udh");
+          if (!hm) fprintf(fo, " -");
+          for (h = 1; h <= hm; h++) fprintf(fo, "%c%ld", h == 1 ? ' ' : ',', c->udh[h]);
+        }
         if (dec[d].kind == 2) fprintf(fo, " fer_binom %.4e", binom_tail(bch.n, rb_tab, bch.t));
         fprintf(fo, "\n");
       }

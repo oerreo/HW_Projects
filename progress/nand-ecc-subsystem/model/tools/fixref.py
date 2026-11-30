@@ -21,7 +21,10 @@ def sat(x, m):
 class Dec:
     def __init__(self, mb, nb, Z, S, cfg):
         self.mb, self.nb, self.Z, self.S = mb, nb, Z, S
-        (self.wc, self.wm, self.wa, self.corr, self.num, self.beta, self.iters, self.et) = cfg
+        (self.wc, self.wm, self.wa, self.corr, self.num, self.beta, self.iters, self.et) = cfg[:8]
+        # APP update rule (numeric.md 4.4): 0 = sat_a(Q + R_new) with the saturated Q,
+        # 1 = sat_a((APP_in - R_old) + R_new) with the unsaturated difference
+        self.aupd = cfg[8] if len(cfg) > 8 else 0
         self.mmax = (1 << (self.wm - 1)) - 1
         self.amax = (1 << (self.wa - 1)) - 1
         self.cols = [[c for c in range(nb) if S[r][c] >= 0] for r in range(mb)]
@@ -61,6 +64,8 @@ class Dec:
                     blk = [app[c * Z + (i + s) % Z] for i in range(Z)]
                     lane_in[c] = blk
                     qv[c] = [sat(blk[i] - R[(r, c)][i], self.mmax) for i in range(Z)]
+                    qw = [blk[i] - R[(r, c)][i] for i in range(Z)]
+                    lane_in[(c, 'w')] = qw
                 cn = []
                 for i in range(Z):
                     mags = [abs(qv[c][i]) for c in cols]
@@ -88,7 +93,8 @@ class Dec:
                         m = f2 if j == idx else f1
                         neg = sg ^ (1 if qv[c][i] < 0 else 0)
                         rv = -m if neg else m
-                        a = sat(qv[c][i] + rv, self.amax)
+                        base = lane_in[(c, 'w')][i] if self.aupd == 1 else qv[c][i]
+                        a = sat(base + rv, self.amax)
                         rn[c][i] = rv
                         lo[c][i] = a
                         v = c * Z + (i + s) % Z
@@ -128,7 +134,7 @@ def main():
             continue
         tag = ln[0]
         if tag == 'C':
-            dec = Dec(mb, nb, Z, S, [int(x) for x in ln[1:9]])
+            dec = Dec(mb, nb, Z, S, [int(x) for x in ln[1:10]])
             continue
         if tag == 'F':
             frames += 1

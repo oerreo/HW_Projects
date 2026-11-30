@@ -177,8 +177,8 @@ static void t_dec_noiseless(code_t *c)
   int i, ok = 1, d;
   dref_cfg_t rcs[5] = {{DR_SPA, 0, 50, 1, 0, 1}, {DR_SPA, 1, 50, 1, 0, 1}, {DR_NMS, 0, 20, 0.75, 0, 1},
                        {DR_NMS, 1, 20, 0.75, 0, 1}, {DR_OMS, 1, 20, 1, 0.5, 1}};
-  dfix_cfg_t fcs[3] = {{6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_A}, {6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_B},
-                       {5, 5, 7, DF_OMS, 0, 1, 20, DF_ET_NONE}};
+  dfix_cfg_t fcs[3] = {{6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_A, DF_AUPD_SAT}, {6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_B, DF_AUPD_SAT},
+                       {5, 5, 7, DF_OMS, 0, 1, 20, DF_ET_NONE, DF_AUPD_SAT}};
   int its[8];
   rng_seed(&r, 3, 0);
   rand_bits(&r, u, c->k);
@@ -217,7 +217,7 @@ static void t_dec_noiseless(code_t *c)
 
 static void t_corr(void)
 {
-  dfix_cfg_t a = {6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_A}, b = {6, 6, 8, DF_OMS, 0, 1, 20, DF_ET_A};
+  dfix_cfg_t a = {6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_A, DF_AUPD_SAT}, b = {6, 6, 8, DF_OMS, 0, 1, 20, DF_ET_A, DF_AUPD_SAT};
   int ok = df_corr(&a, 31) == 23 && df_corr(&a, 1) == 0 && df_corr(&a, 2) == 1 && df_corr(&a, 0) == 0 &&
            df_corr(&b, 0) == 0 && df_corr(&b, 1) == 0 && df_corr(&b, 5) == 4 && df_sat(40, 31) == 31 &&
            df_sat(-40, 31) == -31 && df_sat(-31, 31) == -31;
@@ -229,7 +229,7 @@ static void t_corr(void)
 /* t8: every single and double error pattern with hard input +-A */
 static void t_dec_t8(code_t *c)
 {
-  dfix_cfg_t fc = {6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_A};
+  dfix_cfg_t fc = {6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_A, DF_AUPD_SAT};
   dfix_t df;
   int8_t lq[96];
   int i, j, s1 = 0, s2 = 0, n2 = 0, und = 0, okflag_bad = 0;
@@ -267,7 +267,7 @@ static void t_dec_awgn(code_t *c)
   const int N = 400;
   const double ebn0 = 3.5, rate = (double)c->k / c->n, sg = sqrt(1.0 / (2 * rate * pow(10, ebn0 / 10)));
   dref_cfg_t cl = {DR_NMS, 1, 20, 0.75, 0, 1}, cf = {DR_NMS, 0, 20, 0.75, 0, 1};
-  dfix_cfg_t fa = {6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_A}, fb = fa;
+  dfix_cfg_t fa = {6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_A, DF_AUPD_SAT}, fb = fa;
   dref_t dl, dfl;
   dfix_t xa, xb;
   rng_t r;
@@ -509,6 +509,58 @@ static void t_chan(const char *tab)
   }
 }
 
+/* APP update rule (numeric.md 4.4, N2b): m128, TLC P/E 3000 30 d LSB hard read alpha 1.4 (raw BER 2.6e-3),
+ * +-15. The SAT rule with w_m = w_ch collapses on a large fraction of frames; the EXACT rule with the same
+ * message width decodes every frame; with w_m = w_a = 15 (Q never saturates) the two rules give identical
+ * outputs and iteration counts. */
+static void t_aupd(code_t *c, const char *tab)
+{
+  double mu[8], sg[8];
+  chan_t ch;
+  grid_t g;
+  rdcfg_t rc;
+  llrlut_t L;
+  dfix_cfg_t fs = {6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_A, DF_AUPD_SAT}, fe = {6, 6, 7, DF_NMS, 12, 0, 20, DF_ET_A, DF_AUPD_EXACT};
+  dfix_cfg_t fw = {6, 15, 15, DF_NMS, 12, 0, 20, DF_ET_A, DF_AUPD_SAT}, fx = fw;
+  dfix_t ds, dx, dw, dy;
+  rng_t r;
+  uint8_t *u = malloc(9216), *cw = malloc(9216), *q = malloc(9216);
+  int8_t *lq = malloc(9216);
+  int f, i, es = 0, ex = 0, und = 0, same = 1;
+  const int N = 150;
+  fx.aupd = DF_AUPD_EXACT;
+  chan_tlc_lookup(tab, 30, 3000, mu, sg);
+  chan_tlc(&ch, mu, sg, 1.4);
+  grid_build(&g, &ch, 0, 15, 2.0, NULL);
+  rdcfg_make(&rc, &g, 1, 1, NULL);
+  llr_build_hard(&L, &rc, 6, 15);
+  if (dfix_init(&ds, c, &fs) || dfix_init(&dx, c, &fe) || dfix_init(&dw, c, &fw) || dfix_init(&dy, c, &fx)) {
+    item("dec fix APP rule", 0, "init"); return;
+  }
+  for (f = 0; f < N; f++) {
+    int e1 = 0, e2 = 0;
+    rng_seed(&r, 4242, f);
+    rand_bits(&r, u, c->k);
+    enc_qc(c, u, cw);
+    chan_sample(&g, cw, c->n, &r, q);
+    llr_map(&L, q, c->n, lq);
+    dfix_decode(&ds, lq);
+    dfix_decode(&dx, lq);
+    for (i = 0; i < c->n; i++) { e1 += ds.hard[i] != cw[i]; e2 += dx.hard[i] != cw[i]; }
+    es += e1 > 0; ex += e2 > 0; und += ds.ok && e1;
+    if (f < 30) {
+      dfix_decode(&dw, lq);
+      dfix_decode(&dy, lq);
+      if (memcmp(dw.hard, dy.hard, (size_t)c->n) || dw.iters_used != dy.iters_used || dw.ok != dy.ok) same = 0;
+    }
+  }
+  item("dec fix APP rule", es > 5 && ex == 0 && same,
+       "%d frames, raw BER 2.6e-3: SAT (6,6,8) frame errors %d (undetected %d), EXACT (6,6,7) %d; (6,15,15) SAT = EXACT on 30 frames: %s",
+       N, es, und, ex, same ? "yes" : "no");
+  dfix_free(&ds); dfix_free(&dx); dfix_free(&dw); dfix_free(&dy);
+  free(u); free(cw); free(q); free(lq);
+}
+
 /* ------------------------------------------------------------------------------- policy, determinism */
 static void t_policy(code_t *c, const char *tab)
 {
@@ -517,7 +569,7 @@ static void t_policy(code_t *c, const char *tab)
   grid_t g;
   pol_cfg_t pc;
   pol_t p;
-  dfix_cfg_t fc = {6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_A};
+  dfix_cfg_t fc = {6, 6, 8, DF_NMS, 12, 0, 20, DF_ET_A, DF_AUPD_SAT};
   dfix_t df;
   rng_t r;
   uint8_t *u = malloc(9216), *cw = malloc(9216), *q = malloc(9216);
@@ -560,7 +612,7 @@ static uint64_t mini_run(code_t *c, const char *tab, uint64_t seed)
   grid_t g;
   rdcfg_t r7;
   llrlut_t L;
-  dfix_cfg_t fc = {6, 6, 8, DF_NMS, 12, 0, 15, DF_ET_A};
+  dfix_cfg_t fc = {6, 6, 8, DF_NMS, 12, 0, 15, DF_ET_A, DF_AUPD_SAT};
   dfix_t df;
   dref_cfg_t rc = {DR_NMS, 1, 15, 0.75, 0, 1};
   dref_t dr;
@@ -630,6 +682,7 @@ int main(void)
   t_dec_awgn(&s32);
   t_bch();
   t_chan(tab);
+  t_aupd(&m128, tab);
   t_policy(&m128, tab);
   {
     uint64_t a = mini_run(&s32, tab, 1234), b = mini_run(&s32, tab, 1234), c = mini_run(&s32, tab, 1235);

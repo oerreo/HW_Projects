@@ -26,6 +26,7 @@ int dfix_init(dfix_t *d, const code_t *c, const dfix_cfg_t *cfg)
       cfg->iters < 1 || cfg->iters > 63 || c->dc_max > 255) return -1;
   if (cfg->corr == DF_NMS && (cfg->nms_num < 1 || cfg->nms_num > 16)) return -1;
   if (cfg->corr == DF_OMS && cfg->oms_beta < 0) return -1;
+  if (cfg->aupd != DF_AUPD_SAT && cfg->aupd != DF_AUPD_EXACT) return -1;
   /* every variable at most once per layer (weight-1 circulants) */
   seen = plat_alloc((size_t)c->n);
   if (!seen) return -1;
@@ -124,7 +125,8 @@ int dfix_decode(dfix_t *d, const int8_t *llr)
         for (j = 0; j < dc; j++) {
           const int ed = b + j, le = ed - eb, var = c->row_var[ed];
           const int rn = r_of(d, ck, j, ed);
-          const int a = df_sat(d->q[le] + rn, amax);
+          const int base = d->cfg.aupd == DF_AUPD_EXACT ? d->lane_in[le] - d->rold[le] : d->q[le];
+          const int a = df_sat(base + rn, amax);
           const uint8_t h = a < 0;
           d->rnew[le] = (int16_t)rn;
           d->lane_out[le] = (int16_t)a;

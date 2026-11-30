@@ -20,6 +20,7 @@ typedef struct {
   int nsoft;
   int soft_levels[POL_MAXSOFT];
   int dstep;                   /* soft spacing, grid steps */
+  int soft_off[4];             /* per-boundary centre offset of the soft reads, grid steps (0 = ref0) */
   int hardA;                   /* hard LLR magnitude */
   double scale;                /* soft LLR scale */
   /* latency model constants (us) */

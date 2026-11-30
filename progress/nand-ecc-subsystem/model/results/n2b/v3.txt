@@ -1,0 +1,28 @@
+# code code/qc_m128.txt n 9216 k 8192 chan awgn seed 203 max_fe 1000000
+# dec0 fix:w=5,6,7:nms=12:it=20:et=a
+# dec1 exp:w=5,6,7:appw=1
+# dec2 exp:w=5,6,8:appw=1
+# dec3 exp:w=5,5,7:appw=1
+# dec4 exp:w=4,4,6:appw=1
+# dec5 exp:w=4,5,6:appw=1
+# dec6 fix:w=4,5,6:nms=12:it=20:et=a
+# dec7 fix:w=5,5,7:nms=12:it=20:et=a
+# dec8 exp:w=5,6,7:oms=1
+# dec9 exp:w=5,6,7:appw=1:oms=1
+# dec10 fix:w=6,6,8:oms=1:it=20:et=a
+# dec11 exp:w=6,6,8:appw=1:oms=1
+pt 4.2 sigma 0.462446 rber_ana 0.0000e+00 rber_tab 0.0000e+00 rber_meas 1.5291e-02 frames 20000 sec 541.2
+  d0 fe 50 fer 2.5000e-03 fe_info 49 ber_info 2.0305e-03 undet 24 avg_it 3.510 dec_ms 1.5698 cls 332671 465 369 hist 1 0 0 0 0 49 itmax_ok 15
+  d1 fe 0 fer 0.0000e+00 fe_info 0 ber_info 0.0000e+00 undet 0 avg_it 3.484 dec_ms 1.0176 cls 0 0 0 hist 0 0 0 0 0 0 itmax_ok 7
+  d2 fe 0 fer 0.0000e+00 fe_info 0 ber_info 0.0000e+00 undet 0 avg_it 3.484 dec_ms 0.9917 cls 0 0 0 hist 0 0 0 0 0 0 itmax_ok 7
+  d3 fe 22 fer 1.1000e-03 fe_info 0 ber_info 0.0000e+00 undet 0 avg_it 3.508 dec_ms 1.2861 cls 0 0 29 hist 22 0 0 0 0 0 itmax_ok 7
+  d4 fe 872 fer 4.3600e-02 fe_info 189 ber_info 6.1804e-05 undet 0 avg_it 6.176 dec_ms 2.2690 cls 10126 194 2669 hist 662 50 4 2 20 134 itmax_ok 20
+  d5 fe 162 fer 8.1000e-03 fe_info 159 ber_info 6.0370e-05 undet 0 avg_it 5.528 dec_ms 1.6375 cls 9891 195 1580 hist 2 6 1 2 21 130 itmax_ok 20
+  d6 fe 1457 fer 7.2850e-02 fe_info 1455 ber_info 3.6959e-02 undet 53 avg_it 6.379 dec_ms 2.8482 cls 6055421 5712 20025 hist 2 2 1 2 21 1429 itmax_ok 20
+  d7 fe 19967 fer 9.9835e-01 fe_info 19967 ber_info 9.9943e-02 undet 0 avg_it 19.972 dec_ms 8.5657 cls 16374592 43224 270161 hist 0 0 0 0 0 19967 itmax_ok 6
+  d8 fe 2169 fer 1.0845e-01 fe_info 2169 ber_info 8.1441e-02 undet 492 avg_it 4.799 dec_ms 1.3332 cls 13343353 108168 29933 hist 0 0 0 0 0 2169 itmax_ok 17
+  d9 fe 5 fer 2.5000e-04 fe_info 5 ber_info 2.1309e-04 undet 2 avg_it 3.376 dec_ms 1.0610 cls 34912 225 216 hist 0 0 0 0 0 5 itmax_ok 15
+  d10 fe 4220 fer 2.1100e-01 fe_info 4220 ber_info 1.6256e-01 undet 541 avg_it 6.380 dec_ms 2.8875 cls 26633807 199954 64560 hist 0 0 0 0 0 4220 itmax_ok 20
+  d11 fe 0 fer 0.0000e+00 fe_info 0 ber_info 0.0000e+00 undet 0 avg_it 3.320 dec_ms 1.0853 cls 0 0 0 hist 0 0 0 0 0 0 itmax_ok 8
+  prof_ms msg 0.0031 enc 0.0420 chan 0.3661 llr 0.0000
+# done

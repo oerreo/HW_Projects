@@ -35,6 +35,9 @@ int chan_npages(const chan_t *c);
 int chan_bounds(const chan_t *c, int page, int *bstate);
 
 int chan_tlc(chan_t *c, const double mu[8], const double sig[8], double alpha);
+/* read retry knob (project parameter, not a literature condition; channel.md 4.3): shift the TLC state
+ * means down by d * s / 7 (state s = 0..7; charge loss grows with the programmed level, P0 fixed) */
+void chan_tlc_shift(chan_t *c, double d);
 int chan_mlc(chan_t *c, const mlc_param_t *p, double N, double t_hours);
 void chan_free(chan_t *c);
 
