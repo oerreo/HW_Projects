@@ -36,8 +36,12 @@ unset _env_dir
 # auto-compiled DPI objects).
 umask 077
 # Some tools chmod their TMPDIR to 777, so the private directory is the parent.
-_rt="/tmp/.rt-$(id -u)"
+# Not under /tmp: the root volume is shared and small (it filled up on 2026-11-30).
+# Large or long-lived scratch goes under ~/claude-trace (separate volume).
+_rt="$HOME/claude-trace/research/rt"
 mkdir -p "$_rt/t" 2>/dev/null
 chmod 700 "$_rt" 2>/dev/null
 export TMPDIR="$_rt/t" TMP="$_rt/t" TEMP="$_rt/t"
+# drop tool temp files older than a day (transcripts, auto-compiled DPI objects)
+find "$_rt/t" -mindepth 1 -maxdepth 1 -mtime +0 -exec rm -rf {} + 2>/dev/null
 unset _rt

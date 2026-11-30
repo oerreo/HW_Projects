@@ -48,3 +48,13 @@
 - UNVERIFIED: ARM 컴파일, Xilinx API, XSCT 명령, float decoder의 ARM/PC bit 일치, 스택 크기. Vivado/XSCT는 실행하지 않음.
 - 미확인: 벡터 checksum은 이 서버의 libm 기준(채널 표가 double로 생성됨. 다른 libm에서 달라질 수 있음).
 - 다음: N4(IP1 hierarchy 스펙 검토 후 RTL).
+
+## 2026-11-30: N4 준비: IP1 hierarchy와 마이크로아키텍처 스펙  [notion: pending]
+- 한 일(hw-worker): `spec/hierarchy.md`(L0~L3 모듈, 포트와 latency, golden 대응, TB 방식, 구현 순서 N4-0~N4-9), `spec/ip1_arch.md`(메모리, shifter, 스케줄, 조기 종료, CSR과 DDR 형식, 자원, 열린 결정 O1~O17), `spec/ip1calc.py`(실제 base matrix로 cycle 단위 스케줄 모델), `spec/ip1perm.c`(열 순서 독립성 시험).
+- 결과 [계산, 수퍼바이저 재실행으로 출력 일치 확인]: split 순서에서 pipeline 깊이 4~10 모두 hazard 0, port 충돌 0, iteration당 273 cycle(조기 종료 판정 지연 3이면 276). 자연 순서는 311~359. scoreboard를 끄면 조기 종료 판정 대기에서 hazard 71개가 생겨 scoreboard가 필요함. 100 MHz 가정 throughput은 평균 iteration 4.23에서 정보 약 678 Mbps(HP 입력 한계 711 Mbps, 효율 1 가정).
+- agent 보고 [측정, golden C]: edge 순서를 바꾼 4가지 순서, 1,303 frame에서 APP, check 상태, 최종 hard, iteration 수가 모두 같음. 단 min1 위치는 동점에서 달라질 수 있음(558만 회).
+- 정정: BRAM36 [계산]은 64/140(parity 미사용 기준). 이전의 44는 APP 메모리의 쓰기 포트 요구를 빠뜨린 값. LUT [추정] 22.3k~27.8k(IP1만), DSP 0.
+- 결정(오케스트레이터): O1~O17 권고대로 확정(`ip1_arch.md` 13절).
+- 미확인: 합성 관련 전부(LUT, 타이밍, BRAM 추론), 스케줄 모델과 RTL의 cycle 일치(N4에서 검사), P < Z일 때의 syndrome 구조 세부.
+- 운영(2026-11-30): 루트 볼륨(`/tmp`)이 가득 차 명령 실행이 막혔음. 이 워크스페이스의 `/tmp` 사용은 약 2 MB였고 원인은 다른 작업 디렉토리의 세션 임시 파일(합 90 GB 이상)로 보임. 사용자 지시로 툴 임시 디렉토리를 `~/claude-trace/research/rt/t`로 옮기고(`scripts/env.sh`), 하루 지난 임시 파일을 자동 삭제하게 함.
+- 다음: N4-0(golden 추가 API G1~G9, 시뮬레이션 환경, 재사용 leaf 이식).

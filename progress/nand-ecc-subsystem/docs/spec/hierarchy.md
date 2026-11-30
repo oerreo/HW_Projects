@@ -1,0 +1,202 @@
+# 계층 구조: nand-ecc-subsystem (N4)
+
+상태: **초안** (2026-11-30, N4 시작 전). 구현은 아직 없다. 구조 결정, 스케줄, 수치 근거는 `ip1_arch.md`가 원본이고, 이 문서는 모듈 트리, 모듈 경계(포트, parameter, latency), golden 대응, TB 방식, 구현 순서를 고정한다. 포트와 latency는 `ip1_arch.md` 12절 열린 결정의 **권고안**을 기준으로 적었다. 결정이 바뀌면 해당 행을 고친다.
+
+- 규칙: `design-methodology.md`의 hierarchical design(한 모듈 = 한 파일 = 한 책임, leaf부터, 모듈마다 전용 TB와 golden 대응 함수, 상위는 인스턴스/배선/자기 계층 control만), reset 규칙(control만 `rst_n`, datapath는 enable), TB 규칙(posedge 입력, negedge 검사, 끝에 mismatch 수와 `TB_RESULT: PASS/FAIL`).
+- golden: `model/src/dec_fix.c`(RTL golden), N3에서 추가 중인 kernel 경계 API `model/src/gapi.h`(`g_decode`, `g_decode_trace`, `g_tr_lane`, `g_tr_cn`, `g_tr_iter`, `g_shift_fwd`, `g_cnu`, `g_rsel`, `g_app_upd`, `g_syndrome`, `g_encode`, `g_ch_*`, `g_frame` 등. 2026-11-30 시점 헤더 기준, 다른 agent가 작업 중). golden에 없는 경계는 5절에 요구 사항으로 적는다(이 문서 작성 중 `model/`은 수정하지 않았다).
+- 형식: IP1 기본 (w_ch, w_m, w_a) = (6, 7, 8), NMS 12/16, EXACT, ET-A, `ITER_MAX` 레지스터(기본 20).
+- 표기: [계산] 식이나 `docs/spec/ip1calc.py`로 구한 값, [추정] 가정이 들어간 값, [계획] 구현 전에 정한 목표값(구현 후 확정).
+
+## 1. 트리
+
+L0 = 하위 모듈이 없는 leaf, L1 = L0 조합 또는 단일 기능 블록, L2 = kernel core(로컬 인터페이스, AXI 없음), L3 = AXI가 붙은 IP top, L4 = 시스템(N5).
+
+```
+L3  ldpc_dec_top      IP1 top: axil_slave + ldpc_dec_csr + axi_rd_eng + llr_load + ldpc_dec_core + out_pack + axi_wr_eng,
+                      call 순서기(read 명령 1개, codeword마다 write 명령 2개), 종료 판정, 오류/stall event         RTL
+      L1  axil_slave        AXI4-Lite 5채널 -> 레지스터 strobe (llm-pim-soc에서 복사, 수정 없음)                 RTL
+      L3  ldpc_dec_csr      레지스터 맵, descriptor 검사(C_CHK 2, 상수 곱은 shift-add), 결과/통계 레지스터, 카운터   RTL
+      L1  axi_rd_eng        AXI4 read master (복사, 수정 없음). LLR 읽기                                        RTL
+      L1  axi_wr_eng        AXI4 write master (복사, 수정 없음). hard, 상태 쓰기                                RTL
+            L0  sync_fifo   (engine 내부, 복사)
+      L1  llr_load          64b beat(int8 x 8) -> W_CH 포화 -> P lane 열 조립 -> LLR buffer 쓰기, 반쪽 credit        RTL
+      L1  out_pack          hard RAM 열 읽기 -> unload 회전 -> 64b beat, 상태 레코드 beat, 반쪽 해제               RTL
+            L0  cyc_shift   (N = Z, W = 1, 출력 회전기; P < Z면 없음)
+      L2  ldpc_dec_core     decoder core: 메모리 5개 + 읽기 shifter + CNU/VNU 배열 + 스케줄러 + ET 단                RTL
+            L1  dec_ctrl        스케줄러: ROM 순서, scoreboard, Q ring, iteration/ET 대기/추측/중단, codeword 전환, credit   RTL
+                  L0  dec_rom   생성된 ROM(읽기 엔트리, 쓰기 엔트리, unload shift), code 표마다 package 생성           RTL(생성)
+            L0  ram_sdp x 5     LLR buffer, APP, R, Q ring, hard (복사; BRAM 강제 방법은 ip1_arch.md 4.6)             RTL
+            L0  cyc_shift       읽기 shifter: N = P, W = W_A, source 선택(LLR/APP) 겸함, PIPE = SH_PIPE                RTL
+            L0  cyc_shift       쓰기 역회전 (P < Z일 때만 generate)                                                  RTL
+            L1  cnu_array       P x cnu_lane, 공통 control 방송, par OR                                              RTL (HLS 비교 후보)
+                  L0  cnu_lane  phase 1: d = a - R_old, sat, |Q|, min1/min2/idx/sgn/par 누산, 보정 f, 결과 레지스터 F   RTL
+            L1  vnu_array       P x vnu_lane                                                                         RTL (HLS 비교 후보)
+                  L0  vnu_lane  P2 레지스터, phase 2: R_new 선택, APP = sat(d + R_new), hard, 변화 δ                   RTL
+            L1  et_unit         ET-A incremental syndrome S, ET-B flag, hard 변화 수, 불만족 check 수, 판정            RTL
+                  L0  cyc_shift (N = Z, W = 1) x 3   다른 layer 행으로의 상대 회전
+                  L0  popcnt x 2                      δ의 popcount(hchg), S snapshot의 popcount(nunsat)
+```
+
+- 패키지: `rtl/pkg/ldpc_pkg.sv`(형식 parameter와 공통 상수), `rtl/gen/ldpc_code_pkg_<code>.sv`(code 표마다 생성, package 이름은 모두 `ldpc_code_pkg`, 파일 목록으로 하나를 고름: m128, s32, t8).
+- HLS(Catapult) 병행: 후보는 `cnu_array`/`vnu_array`(같은 포트, 같은 벡터). IP1 G4 뒤(결정 D4, `ip1_arch.md` O16). v1에서는 하지 않는다.
+- 디렉토리: `rtl/l0`, `rtl/l1`, `rtl/l2`, `rtl/l3`, `rtl/pkg`, `rtl/gen`, `tb/<module>/`, `tb/common/`, `tb/dpi/`, `sim/<module>/`, `sim/tests/<module>.cfg`, 회귀 `sim/run.sh`(llm-pim-soc에서 복사해 수정, 3.6절).
+
+## 2. 구현 순서 (bottom-up)와 통과 기준
+
+모든 TB는 posedge에서 non-blocking으로 입력, negedge에서 검사, 끝에 mismatch 수와 `TB_RESULT: PASS/FAIL`. 상위 검증에서 하위를 고치면 하위 TB를 다시 돌린다. 각 단계 끝에 `./sim/run.sh all` 회귀.
+
+| 단계 | 모듈 | 계층 | 검증 방식과 벡터 | 통과 기준 |
+|---|---|---|---|---|
+| N4-0 | 기반: 공용 leaf와 TB 복사(3.6절), `sim/run.sh` 수정, DPI wrapper(`tb/dpi`, gapi), ROM 생성기와 생성 package(m128, s32, t8), `ldpc_pkg` | - | 복사한 TB 5개(`sync_fifo`, `ram_sdp`, `axi_rd_eng`, `axi_wr_eng`, `axil_slave`)를 이 프로젝트에서 재실행. 생성 package의 순서/shift가 `ip1calc.txt` [3]과 같은지 비교. gapi `tg`(model 쪽 시험) PASS 확인 | 복사 TB 전 run PASS(원본과 같은 run 수), ROM 대조 불일치 0 |
+| N4-1 | `cyc_shift`, `popcnt` | L0 | `cyc_shift`: shift 전부 x one-hot 입력(경로 전수), random, N 8/32/128, W 1/8, PIPE 0..2, SRC2. `popcnt`: N ≤ 16 전수, N 128 random 10^6 + 경계 | mismatch 0 |
+| N4-2 | `cnu_lane`, `vnu_lane` | L0 | `vnu_lane`: (d, f1, f2, idx==rpos, sgn, ha) 전수 9.4M(AUPD 0, 1). `cnu_lane`: 한 edge 단계 전수(a x R_old x 임의 상태), random 시퀀스 10^6(동점, 전부 포화, Q = 0 포함), golden `g_cnu`(RTL 순서로 입력) | mismatch 0 |
+| N4-3 | `cnu_array`, `vnu_array` | L1 | golden trace 재생: m128과 s32 frame의 모든 layer(LI, R_old → Q, CN; CN, Q → RN, LO), 동점 규칙(4절) | mismatch 0 |
+| N4-4 | `dec_rom`, `dec_ctrl` | L0, L1 | ROM 전 엔트리 대조. `dec_ctrl`: datapath 없이 단독. `ip1calc.py` 모델의 사건 목록(cycle별 읽기/쓰기 주소)과 cycle 단위 비교(stall 주입 없음), random stall(LLR 준비, 출력 반쪽 해제, ET 판정 결과) 아래에서 TB shadow 버전 검사(모든 읽기가 golden layered 순서의 버전을 봄) | 사건 불일치 0, hazard 0, port 충돌 0, cycle 식(`ip1_arch.md` 6.5) 일치 |
+| N4-5 | `et_unit` | L1 | trace에서 만든 δ 흐름(LI/LO 부호)으로 iteration별 S = H · hard(요구 G1), hchg(요구 G2), ET-B flag(요구 G3), random δ 흐름 + TB 참조 모델 | mismatch 0 |
+| N4-6 | `ldpc_dec_core` | L2 | codeword 단위: m128(방향성 + random), s32(빠른 random), t8(단일/이중 오류 전수 96 + 4,560). 내부 monitor로 layer별 lane 값, iteration별 APP(열 회전 되돌림), 최종 hard/iters/ok/nunsat/hchg. 연속 codeword(ET 정지, 상한 정지 섞음), LLR 준비/출력 해제 random 지연 | 전 값 mismatch 0, CYCLES가 `ip1_arch.md` 6.5 식과 일치 |
+| N4-7 | `llr_load`, `out_pack` | L1 | `llr_load`: int8 전 범위, 포화와 flag, credit, backpressure random. `out_pack`: random hard 반쪽 + 상태 → byte image(요구 G6), WSTRB, out_info, backpressure | mismatch 0 |
+| N4-8 | `ldpc_dec_csr`, `ldpc_dec_top` | L3 | CSR 단독(매 cycle 참조 모델 대조, ERR 각 bit, 경계 버퍼). top: AXI-Lite BFM + `axi_mem_slave`, NCW 1/2/7/64, m128/s32, stall 프로파일, ERR 원인별, 오류 응답, out_en/stat_en/out_info 조합 | mismatch 0, CSR 대조 0, CYCLES = e − s |
+| N4-9 | 전체 회귀, lint(`vlog/vopt -lint=full` 경고 0), mutation, 다이어그램(G4 통과 모듈), viewer | - | `./sim/run.sh all` | 전 run PASS, 로그 보관 |
+
+- 순서 근거: leaf(N4-1, 2)와 control(N4-4)은 서로 독립이라 병행 가능하다(agent 2개 한도 안에서). `dec_ctrl`을 datapath 없이 먼저 통과시키는 이유는 스케줄 오류와 산술 오류를 분리하기 위함이다.
+- IP2, IP3, IP5는 IP1이 G4(N4-6)를 통과한 뒤(6절).
+
+## 3. 모듈 경계 인터페이스
+
+### 3.1 공통
+| 이름 | 값 | 의미 |
+|---|---|---|
+| `W_CH`, `W_M`, `W_A` | 6, 7, 8 | 채널 LLR, Q/R, APP 폭. 검사: `W_CH ≤ W_M ≤ W_A ≤ 15` |
+| `NMS_NUM` | 12 | NMS 계수 /16(elaboration). 1..16 |
+| `AUPD` | 1 | 1 EXACT, 0 SAT(비교/회귀용) |
+| `IDX_W` | 6 | read slot 폭, `≥ clog2(DC_MAX)` 검사 |
+| `ITER_W` | 6 | ITER_MAX 1..63 |
+| `MB`, `NB`, `Z`, `E`, `DC_MAX`, `DV_MAX` | 8, 72, 128, 273, 35, 4 (m128) | `ldpc_code_pkg`(생성). s32: Z 32, t8: 4, 12, 8 |
+| `P`, `D` | 128, 1 | lane 수(Z의 약수, 2의 거듭제곱), `D = Z / P` |
+| `QD` | 64 | Q ring 깊이(`ip1_arch.md` 4.4) |
+| `SH_PIPE` | 1 | 읽기 shifter 레지스터 수(1..2) |
+| `ET_LAT` | 3 [계획] | 마지막 쓰기 → ET 판정 cycle |
+- 모든 모듈: `clk`, `rst_n`(active-low, 비동기 assert, 동기 deassert). control(valid, FSM, 카운터, credit, scoreboard, S, 통계)만 reset, datapath 레지스터(lane 값, d, f, 주소 레지스터)는 enable로만 받고 대응 valid로 의미를 한정한다.
+- lane 배열은 packed vector, lane i = `[i*W +: W]`. 부호 있는 값은 2의 보수(포화는 대칭, `−2^(w−1)`은 쓰지 않음).
+- L0 산술 leaf는 고정 latency(`localparam LATENCY`)와 valid만 갖고 backpressure가 없다(포트 주석에 명시). core 내부는 `dec_ctrl`이 모든 단을 고정 시간에 구동한다. 외부와는 credit 펄스(LLR 반쪽, hard 반쪽)로 연결한다. AXI 쪽만 valid/ready다.
+- 잘못된 parameter(P가 Z의 약수가 아님, 2의 거듭제곱이 아님, `IDX_W` 부족, 폭 순서)는 elaboration에서 실패시킨다.
+
+### 3.2 L0
+| 모듈 | parameter | 입력 | 출력 | latency | golden |
+|---|---|---|---|---|---|
+| `cyc_shift` | `N`(2의 거듭제곱 ≥ 2), `W`(≥ 1), `SRC2`(0/1), `PIPE`(0..2) | `valid_i`, `d_i[N*W]`, `d2_i[N*W]`(SRC2), `sel2_i`, `sh_i[clog2 N]` | `valid_o`, `q_o[N*W]`: lane i = src[(i + sh) mod N] | `LATENCY = PIPE` | `g_shift_fwd(Z = N, s)`. backpressure 없음 |
+| `popcnt` | `N`, `PIPE` | `valid_i`, `x_i[N]` | `valid_o`, `cnt_o[clog2(N+1)]` | `PIPE` | 정수 popcount |
+| `cnu_lane` | `W_A`, `W_M`, `IDX_W`, `NMS_NUM` | `valid_i`(edge 하나), `first_i`(unit 첫 edge: 누산 초기화 m1 = m2 = mmax, idx 0), `last_i`(unit 마지막 edge), `mask_i`(R_old = 0), `a_i[W_A]` s, `rold_i[W_M]` s, `slot_i[IDX_W]` | `dv_o`, `d_o[W_A+1]` s(= a − R_old), `ha_o`(a < 0); 결과 `res_valid_o`(펄스), `f1_o`, `f2_o[W_M-1]`, `idx_o[IDX_W]`, `sgn_o`, `par_o`(F 레지스터, 다음 `res_valid_o`까지 유지) | `LAT_D = 1`, `LAT_RES = 2`(마지막 edge → res_valid) | `g_cnu`(RTL 순서 입력 시 idx까지 일치), d는 `a − rold` |
+| `vnu_lane` | `W_A`, `W_M`, `IDX_W`, `AUPD` | `load_i`(P2 ← f1, f2, idx, sgn), `f1_i`, `f2_i`, `idx_i`, `sgn_i`, `valid_i`, `d_i[W_A+1]` s, `ha_i`, `rpos_i[IDX_W]` | `valid_o`, `rnew_o[W_M]` s, `app_o[W_A]` s, `h_o`(app < 0), `dlt_o`(h ^ ha) | `LATENCY = 1` | `g_rsel(f1, f2, idx, sgn, d<0, rpos)`, `g_app_upd` |
+| `dec_rom` | (`ldpc_code_pkg`) | `rd_a_i[clog2 E]`, `wr_a_i[clog2 E]`, `un_a_i[clog2 NB]` | 읽기 엔트리(열 7, `sh_first`, `sh_rel`, 첫 읽기 flag), 쓰기 엔트리(열, `rpos`, 다른 layer 수, layer x 3, 상대 shift x 3), unload shift | 1(레지스터 출력) | `ip1calc.txt` [3]의 `ROM` 줄, `g_shift`, `g_layer_cols` |
+| `ram_sdp` | `W`, `DEPTH`, `RD_LAT`(1) | `we_i`, `waddr_i`, `wdata_i`, `re_i`, `raddr_i` | `rdata_o` | `RD_LAT`, read-first | (memory) 복사 |
+| `sync_fifo` | `W`, `DEPTH` | `in_valid_i`, `in_data_i`, `out_ready_i` | `in_ready_o`, `out_valid_o`, `out_data_o`, `level_o` | FWFT | (control) 복사, engine 내부 |
+
+core가 쓰는 `ram_sdp` 다섯 개 (P = 128) [계산]:
+| 인스턴스 | W | DEPTH | 쓰기 | 읽기 |
+|---|---|---|---|---|
+| `u_llr` | P·W_CH = 768 | 2·NB·D = 144 | `llr_load` | `dec_ctrl`(iteration 1 첫 읽기) |
+| `u_app` | P·W_A = 1024 | NB·D = 72 | phase 2 | phase 1 |
+| `u_r` | P·W_M = 896 | E·D = 273 | phase 2(주소 = layer base + rpos) | phase 1(base + slot), iteration 1은 mask |
+| `u_q` | P·(W_A+2) = 1280 | QD = 64 | phase 1 {ha, d} | phase 2(rpos slot) |
+| `u_hd` | P = 128 | 2·NB·D = 144 | phase 2 h | `out_pack` |
+
+### 3.3 L1
+| 모듈 | parameter | 포트 요약 | latency | golden |
+|---|---|---|---|---|
+| `cnu_array` | `P`, 폭 | 공통 `valid_i`, `first_i`, `last_i`, `mask_i`, `slot_i`; `a_i[P*W_A]`, `rold_i[P*W_M]` → `dv_o`, `q_o[P*(W_A+2)]`(lane마다 {ha, d}, Q ring 엔트리), `res_valid_o`, `res_f1_o[P*(W_M-1)]`, `res_f2_o`, `res_idx_o[P*IDX_W]`, `res_sgn_o[P]`, `par_any_o`(lane par의 OR, ET-B) | `cnu_lane`과 같음 | `g_tr_lane`(LI, ROLD, Q), `g_tr_cn` |
+| `vnu_array` | `P`, 폭, `AUPD` | `load_i`, F 묶음 입력, `valid_i`, `q_i[P*(W_A+2)]`, `rpos_i` → `valid_o`, `rnew_o[P*W_M]`, `app_o[P*W_A]`, `h_o[P]`, `dlt_o[P]` | 1 | `g_tr_lane`(RN, LO) |
+| `dec_ctrl` | `P`, `QD`, `SH_PIPE`, `ET_LAT` | 설정 `run_i`, `iter_max_i[ITER_W]`, `et_mode_i[2]`. credit: `llr_rdy_i`(반쪽 적재 완료 펄스), `llr_rel_o`(iteration 1 읽기 끝, 반쪽 해제 펄스), `hd_free_i`(출력 반쪽 해제 펄스). 읽기 단: `llr_re_o/raddr`, `app_re_o/raddr`, `src_o`, `sh_o[clog2 P]`, `r_re_o/raddr`, `mask_o`, `cnu_valid/first/last_o`, `slot_o`, `q_we_o/waddr`. 쓰기 단: `q_re_o/raddr`, `vnu_load_o`, `vnu_valid_o`, `rpos_o`, `app_we_o/waddr`, `r_we_o/waddr`, `hd_we_o/waddr`. ET 단: `et_w_valid_o`, `et_layer_o`, `et_first_o`, `et_noth_o`, `et_ol_o[3x3]`, `et_osh_o[3x7]`, `et_iter_end_o`, `et_cw_clr_o`, `et_unit_it_o`; 판정 입력 `et_dec_i`, `et_stop_i`. 상태: `cw_start_o`, `cw_done_o`, `busy_o`, `in_wait_o`(RD_STALL event), `hd_wait_o`(WR_STALL event) | 규칙 R1~R6(`ip1_arch.md` 6.2), L = 6(SH_PIPE 1) | **model에 없음**: `ip1calc.py`의 `Sim`(같은 규칙)이 기준. 5절 G5 |
+| `et_unit` | `Z`, `MB`, `ET_LAT` | `cw_clr_i`, `w_valid_i`, `w_layer_i[3]`, `w_first_i`, `h_i[Z]`, `ha_i[Z]`, `noth_i[2]`, `ol_i[3x3]`, `osh_i[3x7]`, `iter_end_i`, `par_bad_i`(unit 단위), `unit_it_i`, `mode_i[2]` → `dec_valid_o`(iter_end + ET_LAT), `stop_o`, `synd_zero_o`, `etb_ok_o`, `nunsat_o[11]`, `nunsat_valid_o`, `hchg_o[24]` | `ET_LAT` 3 [계획], nunsat는 판정 + 9 [계획] | `g_syndrome`(+ G1 행 벡터), G2, G3 |
+| `llr_load` | `P`, `D`, `W_CH`, `NB` | 입력 스트림 `in_valid_i/in_ready_o/in_data_i[64]`(valid/ready), `rel_i`(반쪽 해제) → `llr_we_o`, `llr_waddr_o`, `llr_wdata_o[P*W_CH]`, `rdy_o`(반쪽 적재 완료 펄스), `sat_cw_o`(그 codeword의 포화 여부, rdy와 함께), `range_ev_o`(포화가 있던 beat) | 열의 마지막 beat + 1에 쓰기, 마지막 열 + 1에 `rdy_o` | 포화 규칙 `sat(x, 2^(W_CH−1)−1)`(TB), 입력 배치 `g_frame` LLR |
+| `out_pack` | `P`, `D`, `NB`, `Z` | `cw_done_i` + 상태(iters, ok, nunsat, hchg, llr_sat), `hd_re_o/hd_raddr_o/hd_rdata_i[P]`, `hd_free_o`, 설정(`out_addr`, `stat_addr`, `out_en`, `stat_en`, `out_info`), `axi_wr_eng` 명령(`cmd_valid/ready/addr/bytes`)과 데이터(`in_valid/ready/data[64]`), `wr_done_i` → `done_o`(요청한 출력의 마지막 B) | 열 하나 = beat 2개 | 요구 G6(byte image), G2(상태) |
+| `axi_rd_eng`, `axi_wr_eng`, `axil_slave` | llm-pim-soc `hierarchy.md` 3.3, 3.6과 같음 | 같음 | 같음 | (프로토콜) |
+
+### 3.4 L2: `ldpc_dec_core`
+| 구분 | 포트 | 비고 |
+|---|---|---|
+| parameter | `P`, `QD`, `SH_PIPE`, `ET_LAT`(+ `ldpc_pkg`, `ldpc_code_pkg`) | |
+| 설정 | `run_i`, `iter_max_i[6]`, `et_mode_i[2]` | call 동안 고정(latch는 CSR) |
+| LLR 쓰기 | `llr_we_i`, `llr_waddr_i[clog2(2·NB·D)]`, `llr_wdata_i[P*W_CH]`, `llr_rdy_i`(펄스) → `llr_rel_o`(펄스) | credit, 반쪽 2개 |
+| hard 읽기 | `hd_re_i`, `hd_raddr_i[clog2(2·NB·D)]` → `hd_rdata_o[P]`(RD_LAT 1); `hd_free_i`(펄스) | credit, 반쪽 2개 |
+| 결과 | `cw_done_o`(펄스), `st_iters_o[6]`, `st_ok_o`, `st_nunsat_o[11]`, `st_hchg_o[24]`, `st_half_o` | codeword 순서대로 |
+| 사건 | `busy_o`, `in_wait_o`, `hd_wait_o` | RD_STALL, WR_STALL 원천 |
+- cycle [계산, `ip1_arch.md` 6.5]: ET 정지 N iteration codeword의 주기 276 N + 40, 상한 정지 276 N, 첫 읽기부터 `cw_done_o`까지 276 N + 40 + (nunsat 단 [계획]).
+
+### 3.5 L3
+| 모듈 | parameter | 포트 | 비고 |
+|---|---|---|---|
+| `ldpc_dec_csr` | `FCLK_MHZ`, `C_CHK`(2) | `axil_slave` 레지스터 인터페이스(`wr_en/addr/data`, `rd_en/addr/data`), `start_o`, latch된 descriptor(`in_addr`, `out_addr`, `stat_addr`, `ncw`, `iter_max`, `flags`, `hchg_th`), event 입력(`cw_done` + 상태, `rd_stall_ev`, `wr_stall_ev`, `rd_resp_ev`, `wr_resp_ev`, `llr_range_ev`, `call_end`), `busy_o` | 레지스터 맵 `ip1_arch.md` 8.1, 호출 규칙 8.2 |
+| `ldpc_dec_top` | `FCLK_MHZ`, `P`, `SH_PIPE`, `ADDR_W`(12), `IDW`, `MAX_BURST`(16), `OUTS`(4), `RD_FIFO`, `WR_FIFO` | `clk`, `rst_n`, `s_axi_*`(AXI4-Lite), `m_axi_*`(AXI4 master 64 bit, read/write 묶음, HP 포트 하나), `irq_o`(done_sticky 레벨) | 인스턴스, 배선, call 순서기, 종료 판정만 |
+
+### 3.6 앞 프로젝트에서 재사용하는 파일 (llm-pim-soc, 같은 워크스페이스의 자작 코드)
+| 원본 (`progress/llm-pim-soc/`) | 이 프로젝트 | 수정 | 근거 |
+|---|---|---|---|
+| `rtl/l0/sync_fifo.sv` | `rtl/l0/` | 없음(헤더 주석의 출처 한 줄만) | 의존 package 없음 |
+| `rtl/l0/ram_sdp.sv` | `rtl/l0/` | 기본은 없음. BRAM 강제가 Tcl/XDC로 안 되면 `STYLE` parameter + generate 분기 추가(그 경우 TB 재실행) | `ip1_arch.md` 4.6 |
+| `rtl/l1/axi_rd_eng.sv`, `axi_wr_eng.sv` | `rtl/l1/` | 없음 | `sync_fifo`만 씀, package 없음 |
+| `rtl/l1/axil_slave.sv` | `rtl/l1/` | 없음 | pqc-ntt-ip에서 llm-pim-soc로 온 그대로 |
+| `tb/sync_fifo`, `tb/ram_sdp`, `tb/axi_rd_eng`, `tb/axi_wr_eng`, `tb/axil_slave` 와 `sim/tests/` 같은 이름의 `.cfg` | 같은 위치 | 없음 | N4-0에서 재실행해 같은 결과 확인 |
+| `tb/common/tb_util_pkg.sv`, `axi_mem_slave.sv`, `axil_bfm.sv` | `tb/common/` | 없음 | 위 TB와 top TB가 씀 |
+| `sim/run.sh`, `sim/common/batch.do` | `sim/` | **있음**: DPI golden 소스 목록(`MODEL_C`: `kern.c` 등 → 이 프로젝트의 `model/src` 파일과 `tb/dpi` wrapper), 주석의 예시 이름 | 실행 방식(인자 파일, 환경변수 T)은 그대로 |
+- 재사용하지 않는 것: `llm_pkg`, `umul_seq`/`udiv_seq`(runtime 곱/나눗셈이 없다: 범위 검사의 곱은 상수 곱), 산술 leaf 전부.
+- 복사는 N4-0의 첫 작업이며, 복사본은 이 프로젝트 파일이 된다(원본 프로젝트는 수정하지 않는다).
+
+## 4. golden 대응과 TB 방식
+
+| 모듈 | golden 함수(kernel 경계) | 전수 가능? | random / 벡터 수 [계획] | 비교 단위와 주의 |
+|---|---|---|---|---|
+| `cyc_shift` | `g_shift_fwd` | 경로 전수: shift N개 x one-hot N개(N 128에서 16,384) | random 10^4/구성 | lane 값 |
+| `popcnt` | 정수 popcount | N ≤ 16 | 10^6 | 값 |
+| `cnu_lane` | `g_cnu`(한 check, RTL 순서), d = a − R_old | 한 edge 단계: a 255 x R_old 95 x 상태 표본 | 시퀀스 10^6(dc 2..35) | f1, f2, idx, sgn, par, d, ha |
+| `vnu_lane` | `g_rsel`, `g_app_upd` | 예: 9.4M(d 511 x f1 48 x f2 48 x 8) | - | rnew, app, h, δ |
+| `cnu_array`, `vnu_array` | `g_decode_trace` → `g_tr_lane`(LI, ROLD, Q, RN, LO), `g_tr_cn` | 아니오 | m128 200 frame + s32 1,000 frame의 모든 layer | **동점 규칙**: golden은 열 오름차순, RTL은 ROM 순서라 f1 = f2인 check의 idx가 다를 수 있다(`ip1_arch.md` 7.2). f1 ≠ f2인 check만 idx(열로 환산)를 비교하거나 RTL 순서 golden(G4)을 쓴다 |
+| `dec_rom` | `ip1calc.txt` [3], `g_shift`, `g_layer_cols` | 예(전 주소) | - | 엔트리 |
+| `dec_ctrl` | **없음** → `ip1calc.py` `Sim` 사건 목록(G5) + TB shadow 버전 검사 | 아니오 | 시퀀스(N, 정지 원인) 200개 x stall 프로파일 3 | cycle별 주소, hazard 0, port 0 |
+| `et_unit` | `g_syndrome` + G1(행 벡터), G2(hchg), G3(ET-B flag) | 아니오 | trace 300 frame + random δ 10^5 | S, 판정 cycle, nunsat, hchg |
+| `ldpc_dec_core` | `g_decode`, `g_decode_trace`, `g_tr_iter` | t8: 단일/이중 오류 전수(96 + 4,560, hard ±A) | m128: 방향성(`scope.md` 6.2) + random(hard p 4e-3~8e-3, soft +2/+6, `g_frame`) 약 1,000 frame, ET-B 100, 정지 없음 40 iteration 20, AUPD 0 빌드 50. s32: 2,000 | hard, iters, ok, nunsat, hchg, 내부 lane/iteration 값 |
+| `llr_load` | 포화 규칙(TB), `g_frame` LLR | int8 256값 전부 | 10^4 beat | LLR buffer word |
+| `out_pack` | G6 byte image, 상태 word | 아니오 | 10^3 codeword | DDR byte, WSTRB |
+| `ldpc_dec_csr` | 참조 모델(TB, `ip1_arch.md` 8.1~8.2) | 아니오 | random strobe 10^5 cycle | 매 cycle 읽기 값 |
+| `ldpc_dec_top` | `g_decode`(codeword마다), `g_encode`, `g_frame` | 아니오 | NCW 1/2/7/64 x m128/s32 x stall 프로파일 | DDR 출력/상태, CSR, CYCLES = e − s, AXI 주소 범위 |
+
+- 시뮬레이션 시간 [추정]: m128 core 한 codeword 약 1,200 cycle. Questa 속도를 수천~수만 cycle/s로 보면 1,000 frame에 수 분~수십 분. 반복 회귀는 s32/t8 중심, m128은 quick tier에 소수만.
+- 벡터 출처: N3의 `tools/vgen.c`(진행 중)와 DPI 직접 호출(파일 없이 frame 생성). 시드와 개수를 cfg와 로그에 남긴다.
+
+## 5. golden에 요구하는 추가 API (`model/src`는 수정하지 않았다. 다른 agent에 요청)
+
+| ID | 대상 | 필요한 것 | 이유 |
+|---|---|---|---|
+| G1 | `et_unit`, core | `g_syndrome_vec(g, x, s[m])`: check별 syndrome bit(현재 `g_syndrome`은 개수만) | S 레지스터(1,024 bit)를 iteration마다 bit 단위로 비교 |
+| G2 | core, `out_pack`, top | `g_decode`(또는 확장 함수)가 `hard_changes`를 돌려줌, 가능하면 iteration별 값도 | 상태 레코드 hchg가 golden 값이어야 함 |
+| G3 | `et_unit` | trace에 iteration별 ET-B flag(`etb_sat`, `etb_chg`)와 layer별 `par` 기록 | ET-B 판정 비교 |
+| G4 | `cnu_array`, core | 열 순서를 지정하는 golden: `g_cfg_order(g, L, cols[])`(edge 순서만 바꾼 H로 `dfix`를 만듦, `docs/spec/ip1perm.c`의 `build_perm`과 같은 방법) | idx까지 정확히 비교(동점 규칙 없이) |
+| G5 | `dec_ctrl` | 스케줄 기준 모델을 `model/tools/`로: `romgen.py`(code 표 → `ldpc_code_pkg_<code>.sv` + 텍스트, `code.md` 8절의 계획) 와 사건 목록 생성(설정 파일/환경변수 입력, 인자 없음). `ip1calc.py`의 `orders`, `Sim`, `check`를 옮김 | golden(model/)에 스케줄 경계가 없다. ROM과 사건의 원본을 한 곳에 |
+| G6 | `out_pack`, top | `g_pack_bits(bits, n, bytes)`: bit j → byte j/8 bit j%8. 상태 word 인코딩 `g_status(iters, ok, nunsat, hchg, sat, w[2])` | DDR image 비교와 ARM 프로그램이 같은 정의를 씀 |
+| G7 | `llr_load`, top | `g_llr_sat(x, wc)`(범위 밖 int8의 포화 규칙) 또는 `numeric.md` 4.1에 규칙 한 줄 추가 | 범위 밖 입력의 정의를 golden 쪽에 고정 |
+| G8 | (회귀) | `docs/spec/ip1perm.c`의 순서 독립성 시험을 `make test` 항목으로 옮김 | 같은 성질을 model 회귀에서 계속 확인 |
+| G9 | core TB | `g_tr_layer`/`g_tr_lane`가 s32, t8 표에서도 동작함을 `tg`에서 확인 | 빠른 TB용 code |
+
+- `g_cnu`, `g_rsel`, `g_app_upd`, `g_shift_fwd`, `g_tr_*`는 헤더에 이미 있다(N3 진행 중). 위 표는 그 위에 더 필요한 것이다.
+
+## 6. 이후 IP 개요 (IP1 G4 뒤)
+
+### 6.1 IP2 `llr_gen` (감지 구간 index → LLR)
+- 책임: DDR의 감지 결과(셀마다 grid region q, 또는 read region)를 page/read 설정별 정수 LUT로 LLR(W_CH bit)로 바꿔 IP1의 `llr_load` 자리로 넣는다. `numeric.md` 5절의 `llr_map`(`full[q] = lut[map[q]]`)과 같은 표 하나.
+- 인터페이스 초안: 입력 beat 64 bit에 index 16개(4 bit, read region) 또는 10개(6 bit, grid region) → codeword당 576 또는 922 beat(int8 LLR 1,152 대비 절반 이하) [계산]. 표(≤ 64 항목 x 6 bit)는 CSR로 적재(`LUT_ADDR`, `LUT_DATA`) 또는 DDR에서 읽음. 출력은 `llr_load`와 같은 열 조립 포트. IP1 descriptor에 입력 형식 bit(`scope.md` D6).
+- 구현: RTL. lane 16개/cycle LUT(약 1k LUT 미만 [추정, scope 4.7]).
+- golden: `g_ch_reg`, `g_ch_llr`, `g_frame`(q와 LLR을 함께 냄).
+- 선행 조건: IP1 G4(N4-6), `llr_load`의 입력 형식 분리.
+
+### 6.2 IP3 `ldpc_enc` (dual-diagonal encoder)
+- 책임: 정보 8,192 bit → codeword 9,216 bit(`code.md` 2.3, `numeric.md` 6절). `λ_r = Σ_c P^{s(r,c)} u_c`(정보 열 64개, 열마다 layer 4개), `p0 = Σ λ_r`, parity chain.
+- 인터페이스 초안: 입력 128 beat(1 KiB)/codeword, 출력 144 beat. DDR batch(IN_ADDR, OUT_ADDR, NCW) 또는 FER loop의 stream. 같은 CSR 틀.
+- 구조 [추정]: 정보 열 하나(128 bit)를 받을 때마다 그 열을 가진 4개 행의 λ에 회전 XOR(1 bit x 128 회전기 4개 또는 1개를 4 cycle), 64 열 후 parity 9 단계. IP1의 `cyc_shift`(W 1) 재사용.
+- golden: `g_encode`(`enc_qc`).
+- 선행 조건: IP1 G4. FER loop에 필요(D10).
+
+### 6.3 IP5 `chan_emu` (PL 채널 에뮬레이터, D8)
+- 책임: codeword bit 스트림 → 셀마다 xoshiro128** 두 출력(r1, u) → state 선택(`state_of[bit][r1 >> (32 − other_bits)]`) → 이산 역CDF로 grid region q(`numeric.md` 3.2). G lane 병렬(G = 8 [추정]).
+- 인터페이스 초안: 설정(seed, stream, 표 T[s][j] uint32 x npt ≤ 63 x state 수, 적재는 CSR 또는 DDR), 입력 codeword bit 스트림(IP3에서), 출력 q 스트림(IP2로). FER loop top이 data PRNG → IP3 → IP5 → IP2 → IP1 → 비교/계수기를 묶는다(`scope.md` 5.1).
+- golden: `g_rng_words`, `g_ch_state`, `g_ch_q`, `g_frame`(frame 단위 bit-exact, `numeric.md` 2절의 소비 순서).
+- 선행 조건: IP1 G4 후 착수(결정 D8), IP2, IP3. 보드 FER loop의 bit-exact 확인은 앞쪽 1e5 codeword의 C replay(`scope.md` 5.1).

@@ -1,0 +1,23 @@
+# ip1perm: golden dec_fix with the edges of every check in permuted block-column order vs ascending
+# code qc_m128.txt: n 9216 m 1024 mb 8 Z 128 edges 34944; orders rtl (ip1calc ROM), rev, rnd1, rnd2
+# rtl order layer 0: 0 7 8 13 16 19 21 24 28 33 35 36 42 44 46 53 59 61 65 2 4 10 14 23 26 30 38 40 49 50 54 57 63 64 
+hard p 6.0e-3, ET-A 20, EXACT      frames  300  ref: frame errors   0, avg iter 4.02, avg hard changes 205 | layer APP compared   38624, check states   4943872 | mismatching frames rtl 0 rev 0 rnd1 0 rnd2 0 | ties (idx differs, f1 == f2) rtl 33661 rev 212985 rnd1 135410 rnd2 133404
+hard p 7.5e-3, ET-A 20, EXACT      frames  300  ref: frame errors  12, avg iter 6.50, avg hard changes 400 | layer APP compared   62400, check states   7987200 | mismatching frames rtl 0 rev 0 rnd1 0 rnd2 0 | ties (idx differs, f1 == f2) rtl 56497 rev 304515 rnd1 183785 rnd2 182758
+AWGN 3.8 dB x1.5, ET-A 20, EXACT   frames  300  ref: frame errors   7, avg iter 7.22, avg hard changes 587 | layer APP compared   69312, check states   8871936 | mismatching frames rtl 0 rev 0 rnd1 0 rnd2 0 | ties (idx differs, f1 == f2) rtl 99721 rev 376923 rnd1 200122 rnd2 193410
+hard p 6.0e-3, ET-B 20, EXACT      frames  200  ref: frame errors   0, avg iter 5.09, avg hard changes 211 | layer APP compared   32576, check states   4169728 | mismatching frames rtl 0 rev 0 rnd1 0 rnd2 0 | ties (idx differs, f1 == f2) rtl 24586 rev 147687 rnd1 93071 rnd2 91762
+hard p 5.5e-3, no ET 40, EXACT     frames  100  ref: frame errors   0, avg iter 40.00, avg hard changes 164 | layer APP compared  128000, check states  16384000 | mismatching frames rtl 0 rev 0 rnd1 0 rnd2 0 | ties (idx differs, f1 == f2) rtl 810828 rev 866927 rnd1 44301 rnd2 447334
+hard p 5.5e-3, no ET 40, SAT       frames  100  ref: frame errors  15, avg iter 40.00, avg hard changes 33997 | layer APP compared  128000, check states  16384000 | mismatching frames rtl 0 rev 0 rnd1 0 rnd2 0 | ties (idx differs, f1 == f2) rtl 114992 rev 371479 rnd1 200410 rnd2 194072
+erasure (all LLR 0), ET-A 20       frames    1  ref: frame errors   1, avg iter 1.00, avg hard changes 0 | layer APP compared      32, check states      4096 | mismatching frames rtl 0 rev 0 rnd1 0 rnd2 0 | ties (idx differs, f1 == f2) rtl 256 rev 1024 rnd1 1024 rnd2 896
+all +-31 correct, ET-A 20          frames    1  ref: frame errors   0, avg iter 1.00, avg hard changes 0 | layer APP compared      32, check states      4096 | mismatching frames rtl 0 rev 0 rnd1 0 rnd2 0 | ties (idx differs, f1 == f2) rtl 128 rev 768 rnd1 640 rnd2 512
+all +-1 correct, no ET 20          frames    1  ref: frame errors   0, avg iter 20.00, avg hard changes 0 | layer APP compared     640, check states     81920 | mismatching frames rtl 0 rev 0 rnd1 0 rnd2 0 | ties (idx differs, f1 == f2) rtl 5120 rev 20480 rnd1 20480 rnd2 17920
+negative control (rtl order, NMS 13/16 instead of 12/16, no ET 40, hard p 5.5e-3, 20 frames): mismatching frames 20 (must be > 0)
+negative control (rtl order, SAT instead of EXACT, no ET 40, hard p 5.5e-3, 20 frames): mismatching frames 20 (must be > 0)
+TOTAL frames 1303 x 4 orders: mismatching frames 0, layer APP states compared 459616, check states compared 58830848, ties 5589888 -> PASS
+# model sources used (snapshot, sha256):
+#   1e259fcd65bc823b9e46a57b866f16aa7334ee4d2e89d71047f7f581d6d7438b  dec_fix.c
+#   b0456d9e44d8a7d8d1d07fbc0282930b32c85c19debfb70836981582e7cbd8f1  dec_fix.h
+#   947c2095da6ef22f28e4721574a6833efa48e44aceb1698eb3eaadefd5d48d69  code.c
+#   6b759a9e6ed87a5e37400d17347c4c4e0f3349ff62bcdf9d9d421d71209850d7  code.h
+#   46b3c9123ec02751fe7ee0288a5ebd196c20d29c6f4a1968e0ab227c2519156a  enc.c
+#   ebd5311f042aace3e53520583a571059c35f0486135562898fb0dd49657a61f1  rng.c
+#   3630f016f8518228e986a3602855aefcfb253d3eb4e144522dbe0cc43b9b2e74  plat.c
