@@ -15,7 +15,7 @@
 - 미확인: 이 code의 최소 거리와 trapping set, FER(아직 한 번도 돌리지 않음), TLC fit 표의 다른 P/E·retention 격자 값(서베이에 없음), 외부 파일의 재배포 조건, 자원 수치 전부(합성 전).
 - 다음: N2(C 전체 구현, G1).
 
-## 2026-11-27: N2 C 전체 구현 (G1)  [notion: pending]
+## 2026-11-27: N2 C 전체 구현 (G1)  [notion: synced]
 - 한 일(hw-worker): `model/src`(code loader, encoder, 채널 모델 TLC/MLC, 감지, LLR, float 참조 decoder(SPA flooding/layered, NMS/OMS), 고정소수점 layered min-sum, BCH GF(2^14) t 73, read retry 정책), FER 시뮬레이터와 도구, `docs/spec/numeric.md`(고정소수점 bit-exact 규칙), `docs/spec/n2_results.md`, `data/`(받는 스크립트, checksum, 문헌 parameter 표).
 - 결과 [측정, 수퍼바이저 재실행]: `make test` 49항목 failed 0, 결정성 PASS(checkpoint 재시작 포함), 고정소수점 C 대 독립 Python 구현의 kernel 경계 값 대조 8구성 mismatch 0.
 - 외부 기준 비교(agent 보고, `n2_results.md`): 802.3an (2048,1723)과 CCSDS C2 (8176,7156)를 같은 decoder로 복호해 오픈소스 참조 구현(직접 빌드)과 공개 참조 곡선에 비교. 비교 약 25개가 통계 오차 안. 4.0 dB 부근(FER 1e-4~1e-5)의 차이는 모두 이 구현이 약간 좋은 방향(z -1.1~-2.2)이며 원인은 확인하지 않음.

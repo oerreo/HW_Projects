@@ -1,6 +1,7 @@
 # 시스템 구조 (계획): nand-ecc-subsystem
 
-**이 문서의 그림은 모두 "계획"이다(구현 전, N1 스펙 기준).** RTL, C 코드, 시뮬레이션이 아직 없다. 구현이 G4(golden 대비 mismatch 0)를 통과하면 실제 구현에 맞춰 갱신한다(`visual-docs.md`). 신호 이름과 비트폭, latency는 확정되지 않았다.
+**이 문서의 그림은 "계획"이다(N1 스펙 기준). RTL은 아직 없다.** 2026-11-27 N2에서 C 전체 구현(G1)이 끝나, 그림 속 `K_*` kernel의 C 구현은 "C 구현 확인"으로 표시를 갱신했다(아래 2.3절 표와 1.1절 주석). 이 표시는 C 모델에서 동작이 확인됐다는 뜻이며 RTL 구조나 IP 경계가 확정됐다는 뜻이 아니다. IP 구현이 G4(golden 대비 mismatch 0)를 통과하면 실제 구현에 맞춰 다시 갱신한다(`visual-docs.md`). 신호 이름과 비트폭, latency는 확정되지 않았다. C 모델 자체의 그림은 `c_model.md`에 있다.
+- **고정소수점 형식 주의(2026-11-27)**: 이 문서의 비트폭 (w_m, w_a) = (6, 8)은 N1 후보값이다. N2에서 (6,6,8) 형식이 불안정(FER 바닥, undetected 다수)이어서 기본 형식이 (w_ch, w_m, w_a) = (6, 7, 8)로 바뀌었다(`n2_results.md` 6.2절). 이 변경이 2.2절 메모리 표의 BRAM 계산에 주는 영향은 다시 계산하지 않았다(표는 N1 값 그대로). 형식은 N2b에서 확정된다.
 
 - 작성일: 2026-11-26. 근거: `docs/spec/scope.md`(1~5절, 10절 결정), `docs/spec/code.md`, `docs/spec/channel.md`(이름만 인용), `docs/plan.md`.
 - 표기는 `scope.md`를 따른다. **[계산]** 스크립트나 식으로 구한 값(합성, 시뮬레이션, 보드 결과가 아님). **[추정]** 가정이나 판단이 들어간 값. **미확인** 출처나 근거를 확인하지 못한 것. 이 문서에 측정값은 없다.
@@ -63,6 +64,7 @@ flowchart TD
 - 감지 단계마다 `K_SENSE`로 돌아가는 점선이 read retry 루프다(`scope.md` 2.2절의 상태 기계). 이 그림은 흐름의 윤곽이고, 단계별 iteration 상한과 K, delta_k 값은 확정되지 않았다(정책 parameter, `channel.md` 4.2절 참조).
 - 지연 모델: `tau_total = tau_hd-sen + tau_hd-xfer + tau_dec + P_hd-fail * (tau_sd-sen + tau_sd-xfer + tau_dec)`는 문헌 식([R7] 식(1))을 retry 단계까지 확장한 합이다. 감지와 전송 시간은 문헌 값(25nm MLC)을 쓰고 그 사실을 명시한다. `tau_dec`은 측정값(C 단독, ARM, PL)을 넣는다(`scope.md` 2.2절).
 - 외부 기준 code(CCSDS C2 (8176, 7156), IEEE 802.3an (2048, 1723))는 golden 검증용이고 이 흐름에는 들어가지 않는다(`scope.md` 1절, 6.1절).
+- **C 구현 확인(2026-11-27, N2)**: 위 그림의 kernel 중 `K_ENC`, `K_CHAN`, `K_RNG`, `K_SENSE`, `K_LLR`, `K_DEC`, `K_SYND`, BCH 4종(`K_BCH_*`), read retry 정책(`K_POLICY`)은 `model/src`에 C로 구현되어 `make test` 49항목이 failed 0이다([측정], 수퍼바이저 재실행, 근거 `n2_results.md` 1절). 단 `K_POLICY`는 기능이 `make test`에서 동작하는 것만 확인했고 정책의 FER과 지연 곡선은 돌리지 않았다(`n2_results.md` 10절). BCH는 GF(2^14), t = 73, (9207, 8192)로 구현했다. 단계별 iteration 상한, K, delta_k 값은 여전히 확정되지 않았다.
 
 ### 1.2 FER loop 모드 (PL 채널 에뮬레이터, 결정 D8)
 
@@ -149,21 +151,26 @@ flowchart TB
 
 ### 2.3 kernel 대응 (PS와 PL, 계획)
 
-`scope.md` 7절의 오프로드 순서(IP1 단독 -> +IP2 -> +IP3 -> FER loop(+IP5))와 4.1절의 IP 기능에서 읽은 대응이다. 프로파일에서 시간 비중이 큰 쪽이 먼저 오프로드된다는 것이 방식이고, 비중은 N3에서 ARM으로 재서 정한다. 아래 시간 비중과 가속비는 측정 전이다.
+`scope.md` 7절의 오프로드 순서(IP1 단독 -> +IP2 -> +IP3 -> FER loop(+IP5))와 4.1절의 IP 기능에서 읽은 대응이다. 프로파일에서 시간 비중이 큰 쪽이 먼저 오프로드된다는 것이 방식이고, 비중은 N3에서 ARM으로 재서 정한다. 아래 "PC 측정" 열은 N2의 PC 프로파일(`n2_results.md` 8절, [측정], m128, TLC P/E 3000·30일 LSB, 300 frame 평균, gcc 8.5 `-O2`, core 1개)이고 **ARM 값이 아니다**. 이 값은 workload B(FER 시뮬레이션) 시간 구성이며, ARM의 비중과 가속비는 N3 전까지 측정 전이다.
 
-| kernel (`scope.md` 2절) | N2 이후 PS(C) | 오프로드 대상 IP | 비고 |
-|---|---|---|---|
-| K_DEC (+ K_SYND) | baseline | IP1 | 1순위. ARM 단독은 [추정] 5~10 ms/codeword(10 iteration), IP1은 [계산] 2,771 cycle(10 iteration) = 27.7 us(100 MHz). 단독 가속비 [추정] 약 180~360배(N3 프로파일로 대체) |
-| K_LLR | baseline | IP2 | 2순위 |
-| K_ENC | baseline | IP3 | 3순위. FER loop에 필요 |
-| K_CHAN, K_RNG, K_SENSE | baseline | IP5(FER loop 모드에서만) | 4순위, 선택. workload B(FER 시뮬레이션) 전용, read 경로(workload A)에는 없음 |
-| K_POLICY | PS 유지 | 없음 [추정] | 상태 기계가 작음(`scope.md` 2절 "작음") |
-| BCH 4종 | PS 유지 | 없음 | C 비교용만(D9) |
+PC 프로파일 비중 [측정, PC]: hard 조건(raw BER 2.6e-3, 평균 2.15 iteration) 합 0.750 ms/codeword, soft +6 조건(raw BER 1.5e-2, 평균 5.33 iteration) 합 1.792 ms/codeword.
+
+| kernel (`scope.md` 2절) | C 구현 | PC 측정 (hard / soft +6, 비중) | 오프로드 대상 IP | 비고 |
+|---|---|---|---|---|
+| K_DEC (+ K_SYND) | C 구현 확인 (fix(6,7,8)) | K_DEC 0.633 / 1.677 ms (84.4% / 93.6%), K_SYND 0.0074 ms (1.0% / 0.4%) | IP1 | 1순위. ARM 단독은 [추정] 5~10 ms/codeword(10 iteration, N1 값, 아직 ARM 미측정), IP1은 [계산] 2,771 cycle(10 iteration) = 27.7 us(100 MHz). 단독 가속비 [추정] 약 180~360배(N3 프로파일로 대체). 참고: PC에서 iteration당 약 0.29~0.31 ms |
+| K_LLR | C 구현 확인 | 0.0019 / 0.0018 ms (0.2% / 0.1%) | IP2 | 2순위. PC 비중이 매우 작아 workload B에서도 오프로드 이득이 작을 수 있음(N3에서 ARM으로 재확인) |
+| K_ENC | C 구현 확인 | 0.041 / 0.040 ms (5.5% / 2.2%) | IP3 | 3순위. FER loop에 필요 |
+| K_CHAN, K_RNG, K_SENSE | C 구현 확인 | K_CHAN 0.064 / 0.061 ms (8.5% / 3.4%), K_SENSE 0.0018 / 0.0018 ms (0.2% / 0.1%), K_MSG 0.0019 ms | IP5(FER loop 모드에서만) | 4순위, 선택. workload B(FER 시뮬레이션) 전용, read 경로(workload A)에는 없음 |
+| K_POLICY | C 구현 확인 (기능만, FER/지연 곡선 미실행) | 미측정 | PS 유지 | 상태 기계가 작음(`scope.md` 2절 "작음"). "PS 유지"는 [추정] |
+| BCH 4종 | C 구현 확인 | ENC 0.069 / SYND 0.725 / BM 0.020 / CHIEN 0.142 ms (복호 합 0.887 ms) | PS 유지 | C 비교용만(D9) |
+
+- PC 값 조건과 합계는 위 문단 참고. `K_DEC`가 PC에서 workload B 시간의 84~94%이고, 정수 decoder가 float NMS-L(0.435 / 1.052 ms)보다 느리다(PC 최적화 안 함).
+- 표의 "IP1 [계산] 27.7 us"와 PC 측정(10 iteration이 아니라 평균 2.15~5.33 iteration)은 iteration 수 조건이 달라 직접 나누지 않는다. ARM 대비 가속비는 N3 이후에 계산한다.
 
 ## 3. 열린 항목과 한계
 
 - 이 문서는 구현 전 그림이다. IP 경계의 포트, 타이밍, latency, valid/ready 여부는 `docs/spec/hierarchy.md`(N4 전에 고정)가 원본이 되며 아직 없다.
 - 자원, throughput, 가속비는 모두 [계산] 또는 [추정]이고 합성, 시뮬레이션, 보드 측정이 아니다. 특히 IP1의 LUT 20k~28k와 시스템 합 27k~40k는 근거가 약한 [추정]이다(`scope.md` 4.5절).
-- 주 code의 FER, 최소 거리, trapping set은 미확인이다(N2에서 처음 측정). girth 6은 조건부 수용(결정 C3).
+- 주 code의 FER은 N2에서 측정했다(`n2_results.md` 4절: 예 AWGN 4.0 dB fix(6,7,8) 1.11e-4, 오류 14개 / 126,259 frame). 낮은 FER 점은 오류 frame이 50개 기준에 못 미친다. FER ≥ 약 1e-5에서 error floor 징후는 관찰되지 않았으나 1e-5 아래는 보지 못했다(결정 C3 조건은 이 범위에서 "관찰되지 않음"). 최소 거리와 trapping set 분석은 하지 않았다(미확인). girth 6은 조건부 수용(결정 C3) 유지.
 - "PS가 K_POLICY를 유지"와 "K_SENSE가 IP5 쪽에 속함"은 `scope.md`가 명시하지 않아 이 문서에서 정리한 [추정]이다.
 - HP 포트 실효 대역폭은 미측정이다(`scope.md` 8절). llm-pim-soc의 대역폭 측정 결과를 재사용할 계획이다.
