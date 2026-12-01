@@ -1,6 +1,6 @@
 # N1 범위와 시스템 스펙: nand-ecc-subsystem
 
-상태: **초안** (2026-11-25, N1). 열린 결정(9절)은 오케스트레이터가 확정한다. 본문의 "권고"는 확정 전 제안이다.
+상태: **초안** (2026-11-25, N1). 2026-11-30에 `ip1_arch.md` 12절 끝의 변경 제안 5건과 결정 추가 1, 2를 본문에 "(2026-11-30 정정: ...)"로 덧붙였다(옛 값은 남김). 열린 결정(9절)은 오케스트레이터가 확정한다. 본문의 "권고"는 확정 전 제안이다.
 
 - 함께 읽을 문서: `spec/code.md`(주 code 구성과 검증), `spec/channel.md`(채널 모델, 감지, LLR, 난수), `survey/survey.md`(출처 R1~R52).
 - 표기: **[계산]** `docs/spec/s1calc.py`(출력 `docs/spec/s1calc.txt`, 표준 라이브러리, 인자 없음) 또는 식으로 구한 값. 합성/시뮬레이션/보드 결과가 아니다. **[추정]** 가정이나 판단이 들어간 값. **미확인** 출처 미확인. 이 문서에 측정값은 없다.
@@ -76,27 +76,28 @@ phase 2 (열마다):  m = (c == idx) ? min2 : min1
                    R_new[r,c] = sign_i · f(m),  f = NMS: floor(α m) 또는 OMS: max(m − β, 0)
                    APP_c = sat_A(Q_c + R_new[r,c])
 ```
-- 한 layer 안에서 variable이 한 번만 나오므로(`code.md` 6절) 열 처리 순서는 결과에 영향이 없다. **layer 순서만** 결과를 바꾼다. 그래서 RTL은 hazard를 피하려고 열 순서를 바꿔도(`code.md` 6절) golden과 bit-exact를 유지한다. layer 순서는 0..7 고정(권고).
+(2026-11-30 정정: 위 `APP_c = sat_A(Q_c + R_new)`는 SAT 규칙(`AUPD = 0`)이다. 기본은 EXACT `APP_c = sat_A((APP_c − R_old) + R_new)`로 포화 전 차이를 쓴다. 이유와 결정은 11절 결정 추가 2, 근거 `n2b_results.md` 1절, `numeric.md` 4절.)
+- 한 layer 안에서 variable이 한 번만 나오므로(`code.md` 6절) 열 처리 순서는 결과에 영향이 없다. **layer 순서만** 결과를 바꾼다. 그래서 RTL은 hazard를 피하려고 열 순서를 바꿔도(`code.md` 6절) golden과 bit-exact를 유지한다. (2026-11-30 정정: 열 순서를 바꿔도 R, APP, check 상태, hard, iteration 수는 같지만 min1 위치(idx)는 동점에서 달라질 수 있다. 같은 순서의 golden에서는 idx까지 비교하고 순서 독립 비교는 따로 한다. `ip1_arch.md` 7.2절, 13절.) layer 순서는 0..7 고정(권고).
 - R 초기값 0, APP 초기값 = 채널 LLR(부호 확장).
 - 조기 종료 후보:
   - ET-A(정확): iteration 끝의 APP 부호로 전체 syndrome 계산, 0이면 종료.
   - ET-B(on-the-fly): 한 iteration 동안 모든 layer의 check가 phase 1에서 읽은 부호로 만족 **그리고** 그 iteration 동안 hard decision이 하나도 바뀌지 않았으면 종료. 이 경우 그 hard decision은 codeword다.
   - 어느 쪽이든 C와 RTL은 같은 규칙과 같은 판정 시점을 쓴다. 출력은 정보 비트 8192와 (iteration 수, 성공 flag).
-- iteration 상한: register 설정(1..63), 기본값은 N2b에서.
+- iteration 상한: register 설정(1..63), 기본값은 N2b에서. (2026-11-30 결정: 기본 20, 11절 결정 추가 2.)
 
 ### 3.2 형식 후보
 
 | 항목 | 후보 | 비고 |
 |---|---|---|
 | 채널 LLR 폭 w_ch | 4, 5, 6 bit, 대칭 포화 ±(2^(w−1) − 1) | 문헌 NAND 6 bit [R4][R5] |
-| 메시지 Q, R 폭 w_m | w_ch (부호 + 크기 w_m − 1) | |
-| APP 폭 w_a | w_m + 1, w_m + 2 | FPGA layered OMS (6,8) 기준 [R39] |
+| 메시지 Q, R 폭 w_m | w_ch (부호 + 크기 w_m − 1) | (2026-11-30 정정: 결정 추가(2026-11-27)로 w_m = w_ch + 1, 기본 (6, 7, 8). w_m = w_ch는 쓰지 않는다. 11절) |
+| APP 폭 w_a | w_m + 1, w_m + 2 | FPGA layered OMS (6,8) 기준 [R39]. (2026-11-30 정정: w_a = w_m + 1 확정. APP가 포화되지 않는 조건 `amax ≥ chmax + dv_max·f(mmax)`는 `n2b_results.md` 1.7절, 11절 결정 추가 2) |
 | CN 메시지 저장 | (a) edge별 R(w_m bit) (b) 압축: min1, min2(각 w_m − 1), idx(6 bit, dc ≤ 35), edge별 sign | 4.3절 메모리 |
-| 보정 | NMS α ∈ {0.75, 0.8125, 0.875}(shift-add, 내림), OMS β ∈ {0, 1, 2} LSB | NAND 문헌 α = 0.75 [R5] |
-| 포화 | Q는 w_m으로, APP는 w_a로 대칭 포화. 중간 합(APP − R, Q + R)은 w_a + 1 bit로 계산 후 포화 | −2^(w−1)은 쓰지 않음(부호-크기 대칭) |
+| 보정 | NMS α ∈ {0.75, 0.8125, 0.875}(shift-add, 내림), OMS β ∈ {0, 1, 2} LSB | NAND 문헌 α = 0.75 [R5]. (2026-11-30 결정: NMS 12/16, runtime 12/13 선택은 parameter, OMS는 쓰지 않음. 11절) |
+| 포화 | Q는 w_m으로, APP는 w_a로 대칭 포화. 중간 합(APP − R, Q + R)은 w_a + 1 bit로 계산 후 포화 | −2^(w−1)은 쓰지 않음(부호-크기 대칭). (2026-11-30 정정: APP 갱신은 EXACT(`aupd 1`, 포화 전 차이 사용)가 기본이고 SAT(`aupd 0`)는 비교·회귀용. 11절 결정 추가 2) |
 | layer 순서 | 0..7 고정 | 열 순서는 HW 자유 |
-| iteration 상한 | 10, 15, 20, 30 | 문헌 NAND 10 [R5] |
-| 조기 종료 | ET-A, ET-B | 평균 iteration과 미검출 오류 |
+| iteration 상한 | 10, 15, 20, 30 | 문헌 NAND 10 [R5]. (2026-11-30 결정: 레지스터, 기본 20. 상한 10은 20 대비 FER 2.4~5.3배, `n2b_results.md`) |
+| 조기 종료 | ET-A, ET-B | 평균 iteration과 미검출 오류. (2026-11-30 결정: 기본 ET-A, ET-B는 runtime 선택으로 함께 둠(`ip1_arch.md` O7). 11절) |
 
 ### 3.3 N2b 실험 표
 기준점: float SPA(flooding, 상한 50)의 FER이 1e−2, 1e−3, 1e−4가 되는 raw BER 세 점(모델 B, LSB/MSB page)과 hard/+2/+6 감지.
@@ -148,23 +149,23 @@ phase 2 (열마다):  m = (c == idx) ? min2 : min1
 
 | 메모리 | bit | 구성 | BRAM36 |
 |---|---|---|---|
-| APP (ping-pong 2 codeword) | 73,728/codeword | 1024 bit x 144 | 15 (13, 11) |
+| APP (ping-pong 2 codeword) | 73,728/codeword | 1024 bit x 144 | 15 (13, 11) (2026-11-30 정정: LLR buffer 12 + APP 16 + hard 2로 바뀜. `ip1_arch.md` 4.1~4.2절: 쓰기 포트 요구상 ping-pong을 RAM 하나로 셀 수 없음) |
 | R edge별 | 209,664 | 768 bit x 273 | 11 (9, 8) |
 | R 압축(대안) | 51,328 | min1/min2/idx 16 bit x 1024 check(FF 또는 LUTRAM) + sign 128 bit x 273(BRAM36 2) | 2 + FF 16,384 |
-| Q 버퍼 | 40,320/layer | 1152 bit x 35(겹침 시 x2 = 70 deep) | 16 (BRAM일 때) |
+| Q 버퍼 | 40,320/layer | 1152 bit x 35(겹침 시 x2 = 70 deep) | 16 (BRAM일 때) (2026-11-30 정정: Q ring 20, d 9 bit + 이전 hard 1 bit = 1,280 bit x 깊이 64. `ip1_arch.md` 4.4절) |
 | shift/순서 ROM | 273 x (열 7 + shift 7 + 위치 6 x 2) | LUT ROM | 0 |
-- BRAM 합(edge별 R, Q를 BRAM에): 15 + 11 + 16 = **42 / 140** [계산]. Q를 LUTRAM으로 두면 26.
+- BRAM 합(edge별 R, Q를 BRAM에): 15 + 11 + 16 = **42 / 140** [계산]. Q를 LUTRAM으로 두면 26. (2026-11-30 정정: (6, 7, 8) EXACT 기준 **64 / 140**(parity bit 미사용, 사용 시 59) [계산]. R은 896 bit x 273 = 14. 결정 추가 2의 44도 폐기. `ip1_arch.md` 4.1절, 13절)
 - 권고: v1은 edge별 R(BRAM), Q는 BRAM(D2). BRAM이 넉넉하고 control이 단순하다. 압축 R은 LUT/FF와 BRAM의 교환을 보는 v2 실험.
 
 ### 4.5 shifter와 lane datapath
-- 순환 shifter: Z = 128, 7단, w_a = 8이면 2:1 mux 7,168개, LUT6이 4:1 mux 하나를 맡는다고 보면 약 4,096 LUT/개 [추정]. 읽기(APP → lane)와 쓰기(lane → APP, 역방향 shift) 두 개면 약 8.2k LUT [추정]. 메모리에 "마지막 shift 상태"로 저장하고 상대 shift 하나만 쓰는 방식은 LUT를 절반으로 줄이지만 dump와 golden 비교가 어려워 v1에서는 쓰지 않는다(권고).
+- 순환 shifter: Z = 128, 7단, w_a = 8이면 2:1 mux 7,168개, LUT6이 4:1 mux 하나를 맡는다고 보면 약 4,096 LUT/개 [추정]. 읽기(APP → lane)와 쓰기(lane → APP, 역방향 shift) 두 개면 약 8.2k LUT [추정]. 메모리에 "마지막 shift 상태"로 저장하고 상대 shift 하나만 쓰는 방식은 LUT를 절반으로 줄이지만 dump와 golden 비교가 어려워 v1에서는 쓰지 않는다(권고). (2026-11-30 정정: 상대 shift(쓰기 shifter 없음)를 권고로 바꿔 확정(O1). lane 값은 golden과 같고 메모리 비교는 열 회전 한 번이다. P < Z는 자연 순서 저장 + 쓰기 역회전. `ip1_arch.md` 5.1절, 13절)
 - lane 하나(Q 감산과 포화, min1/min2/idx 비교, sign, phase 2 선택·보정·APP 가산): 80~120 LUT [추정] → 128 lane 10~15k LUT [추정].
-- IP1 합계 [추정]: LUT 20k~28k(shifter 8.2k + lane 10~15k + control/ROM/CSR/AXI 2~5k), BRAM36 42, DSP 0. 서베이 6.3의 추정(25k~35k)과 같은 범위. 합성 전이라 수치는 근거가 약하다.
+- IP1 합계 [추정]: LUT 20k~28k(shifter 8.2k + lane 10~15k + control/ROM/CSR/AXI 2~5k), BRAM36 42, DSP 0. (2026-11-30 정정: LUT [추정] 22.3k~27.8k(IP1만), BRAM36 [계산] 64, DSP 0. `ip1_arch.md` 9절) 서베이 6.3의 추정(25k~35k)과 같은 범위. 합성 전이라 수치는 근거가 약하다.
 - 부분 병렬 P = 64(lane 절반): lane LUT 절반, 그러나 Z = 128 circulant를 두 번에 나눠 shift하는 구조가 따로 필요하다(비용 미계산). 처리량은 iteration 수가 많을 때 절반(4.6절).
 
 ### 4.6 cycle과 throughput [계산, `s1calc.txt` 1~2절]
 - iteration당 cycle: 하한 273(= block edge 수). layer 겹침 + `code.md` 6절의 읽기/쓰기 순서로 CNU 파이프라인 L = 2~8에서 stall 0 → **273 cycle/iteration**. 자연 순서면 L = 6에서 327, 겹치지 않으면 594.
-- codeword당: `iter x 273 + (L + 35)`, L = 6. 입력은 ping-pong이라 다음 codeword 적재와 겹친다. HP 포트 하나(64 bit, 100 MHz) 입력 한계: LLR int8 1152 beat/codeword → 86,806 codeword/s = **711 Mbps** 정보. 구간 index 입력(576 beat)이면 한계가 두 배.
+- codeword당: `iter x 273 + (L + 35)`, L = 6. (2026-11-30 정정: ET-A 판정 지연을 넣으면 iteration당 276. ET 정지 `276 N + 40`, 상한 정지 `276 N`, `ip1calc.txt`. 273은 ET off일 때의 값. `ip1_arch.md` 6절) 입력은 ping-pong이라 다음 codeword 적재와 겹친다. HP 포트 하나(64 bit, 100 MHz) 입력 한계: LLR int8 1152 beat/codeword → 86,806 codeword/s = **711 Mbps** 정보. 구간 index 입력(576 beat)이면 한계가 두 배.
 
 | iteration | cycle/codeword | 정보 throughput Mbps (P = 128) | P = 64 | P = 32 |
 |---|---|---|---|---|
@@ -180,7 +181,7 @@ phase 2 (열마다):  m = (c == idx) ? min2 : min1
 - IP2 `llr_gen`: 구간 index(≤ 5 bit) → w_ch bit LUT, page/read 설정별 표 ≤ 64 항목. lane 16개/cycle(입력 beat 하나)이면 LUT 1k 미만.
 - IP3 `ldpc_enc`: 정보 블록 64개를 받아 블록당 행 4개의 λ에 회전 XOR(128 bit 회전기 4개, 약 2k LUT [추정]), 64 cycle + parity chain 8 cycle + 입출력. DDR 입력 1024 B = 128 beat가 지배.
 - IP5 `chan_emu`: lane당 xoshiro128**(128 FF + 약 150 LUT [추정]), 6단 이진 탐색(표 16,128 bit, lane 쌍마다 BRAM36 1개 또는 LUTRAM) → G = 8 lane 약 3k~5k LUT, BRAM36 4 [추정].
-- 시스템 합 [추정]: LUT 27k~40k(53,200의 51~75%), BRAM36 47~50. LUT가 빠듯해지면 IP1의 P = 64가 첫 대안.
+- 시스템 합 [추정]: LUT 27k~40k(53,200의 51~75%), BRAM36 47~50. (2026-11-30 정정: IP1 BRAM36이 64가 되어 BRAM 합은 IP2/IP3/IP5를 더해 다시 계산해야 한다. 이 줄의 47~50은 옛 값이다. LUT는 IP1 22.3k~27.8k [추정]이라 시스템 합이 넘칠 수 있고 P = 64가 첫 대안이다.) LUT가 빠듯해지면 IP1의 P = 64가 첫 대안.
 
 ## 5. 보드 FER 깊이와 PL 채널 에뮬레이터
 
@@ -303,5 +304,5 @@ FER loop 모드: data PRNG → `ldpc_enc` → `chan_emu` → `llr_gen` → `ldpc
 - IP1 기본 형식: (w_ch, w_m, w_a) = (6, 7, 8), normalized min-sum 계수 12/16, 조기 종료 ET-A, iteration 상한은 레지스터(기본 20), hard 입력 크기 15, soft LLR LUT scale 3.
 - parameter로 남길 것: `AUPD`, `W_CH/W_M/W_A`((5, 6, 7)은 면적 옵션), `ET` A/B, NMS 계수 12/13, `ITER_MAX`. (4, 5, 6), offset min-sum, w_m = w_ch는 쓰지 않는다.
 - 형식 결정 기준을 FER 1e-2의 손실에서 FER 1e-4 근처의 오류 수 비교로 바꾼다((4, 5, 6)이 1e-2에서는 3~4% 손실이지만 1e-4 근처에서 3~5배 나쁨).
-- HW 영향 [계산]: EXACT는 Q 버퍼에 포화 전 차이(w_a + 1 bit)를 실어야 해서 BRAM36이 41에서 44로 는다. N4에서 메모리 구조를 이 값으로 다시 계산한다.
-- 남기는 위험: (a) APP 포화가 가능한 폭에서는 조기 종료 없이 오래 돌릴 때 드문 붕괴(0.05% 이하)가 남는다. ET-A 운용이 전제이며, 시험 모드용으로 w_a 여유 bit를 parameter로 둔다. (b) 차수 2 열(dual-diagonal)에 1~2 bit가 남는 두 번째 실패 모드가 있다(값 수준 추적은 안 함). C3과 함께 PL 채널 에뮬레이터의 깊은 FER에서 본다. (c) 이 code는 정보 비트 전체가 1인 weight 8,192 codeword를 가진다(모든 check의 정보 block 수가 짝수). 최소 거리와는 무관하지만 붕괴 때 수렴하는 지점이므로 undetected 계수를 IP의 시험 모드에서 관측할 수 있게 한다.
+- HW 영향 [계산]: EXACT는 Q 버퍼에 포화 전 차이(w_a + 1 bit)를 실어야 해서 BRAM36이 41에서 44로 는다. N4에서 메모리 구조를 이 값으로 다시 계산한다. (2026-11-30 정정: N4 준비에서 다시 계산한 결과 **64 / 59**(parity 미사용 / 사용)이다. 44는 APP 메모리의 쓰기 포트 요구를 빠뜨린 값이라 폐기한다. `ip1_arch.md` 4.1절, 13절)
+- 남기는 위험: (a) APP 포화가 가능한 폭에서는 조기 종료 없이 오래 돌릴 때 드문 붕괴(0.05% 이하)가 남는다. ET-A 운용이 전제이며, 시험 모드용으로 w_a 여유 bit를 parameter로 둔다. (b) 차수 2 열(dual-diagonal)에 1~2 bit가 남는 두 번째 실패 모드가 있다(값 수준 추적은 안 함). C3과 함께 PL 채널 에뮬레이터의 깊은 FER에서 본다. (2026-11-30 N3: 방향성 frame `d_deg2`의 사슬 p1..p7(같은 lane에 오류 7개)이 hard 입력에서 상한 20에 실패한다 [측정, agent]. `data/README.md` 2절.) (c) (n2b 결과로 확인됨: undetected 11개 모두 보낸 codeword와 거리 8,192) 이 code는 정보 비트 전체가 1인 weight 8,192 codeword를 가진다(모든 check의 정보 block 수가 짝수). 최소 거리와는 무관하지만 붕괴 때 수렴하는 지점이므로 undetected 계수를 IP의 시험 모드에서 관측할 수 있게 한다.

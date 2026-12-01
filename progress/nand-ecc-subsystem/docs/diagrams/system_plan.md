@@ -1,7 +1,8 @@
 # 시스템 구조 (계획): nand-ecc-subsystem
 
 **이 문서의 그림은 "계획"이다(N1 스펙 기준). RTL은 아직 없다.** 2026-11-27 N2에서 C 전체 구현(G1)이 끝나, 그림 속 `K_*` kernel의 C 구현은 "C 구현 확인"으로 표시를 갱신했다(아래 2.3절 표와 1.1절 주석). 이 표시는 C 모델에서 동작이 확인됐다는 뜻이며 RTL 구조나 IP 경계가 확정됐다는 뜻이 아니다. IP 구현이 G4(golden 대비 mismatch 0)를 통과하면 실제 구현에 맞춰 다시 갱신한다(`visual-docs.md`). 신호 이름과 비트폭, latency는 확정되지 않았다. C 모델 자체의 그림은 `c_model.md`에 있다.
-- **고정소수점 형식 주의(2026-11-27)**: 이 문서의 비트폭 (w_m, w_a) = (6, 8)은 N1 후보값이다. N2에서 (6,6,8) 형식이 불안정(FER 바닥, undetected 다수)이어서 기본 형식이 (w_ch, w_m, w_a) = (6, 7, 8)로 바뀌었다(`n2_results.md` 6.2절). 이 변경이 2.2절 메모리 표의 BRAM 계산에 주는 영향은 다시 계산하지 않았다(표는 N1 값 그대로). 형식은 N2b에서 확정된다.
+- **2026-11-30 갱신(N2b, N4 준비 반영)**: 기본 형식은 (w_ch, w_m, w_a) = (6, 7, 8), APP 갱신 규칙은 EXACT(포화 전 차이 사용, `aupd 1`)로 확정됐다(`scope.md` 결정 추가 2, `n2b_results.md`). IP1의 BRAM36은 [계산] **64 / 140**(parity bit 미사용 기준, 사용 시 59)이다(`ip1_arch.md` 4.1절, 13절). 아래 2.1절과 2.2절의 옛 값(BRAM 42, 47~50)은 지우지 않고 정정을 덧붙였다. IP1의 구조 그림은 `ip1_plan.md`.
+- **(옛 주석, 2026-11-27) 고정소수점 형식 주의**: 이 문서의 비트폭 (w_m, w_a) = (6, 8)은 N1 후보값이다. N2에서 (6,6,8) 형식이 불안정(FER 바닥, undetected 다수)이어서 기본 형식이 (w_ch, w_m, w_a) = (6, 7, 8)로 바뀌었다(`n2_results.md` 6.2절). 이 변경이 2.2절 메모리 표의 BRAM 계산에 주는 영향은 다시 계산하지 않았다(표는 N1 값 그대로). 형식은 N2b에서 확정된다.
 
 - 작성일: 2026-11-26. 근거: `docs/spec/scope.md`(1~5절, 10절 결정), `docs/spec/code.md`, `docs/spec/channel.md`(이름만 인용), `docs/plan.md`.
 - 표기는 `scope.md`를 따른다. **[계산]** 스크립트나 식으로 구한 값(합성, 시뮬레이션, 보드 결과가 아님). **[추정]** 가정이나 판단이 들어간 값. **미확인** 출처나 근거를 확인하지 못한 것. 이 문서에 측정값은 없다.
@@ -124,14 +125,14 @@ flowchart TB
 
 | IP | 기능 | 방식 | 순서 | 자원 [추정] |
 |---|---|---|---|---|
-| IP1 `ldpc_dec` | layered NMS/OMS, Z = 128 lane, 메모리, shifter, 조기 종료, 통계 | 스케줄러·주소/ROM·shifter·메모리·ET·CSR·AXI는 RTL. lane datapath(CNU/VNU)는 RTL 먼저, 같은 포트의 Catapult 버전으로 QoR 비교(선택, D4) | 1 | LUT 20k~28k(shifter 8.2k + lane 10~15k + control 2~5k), BRAM36 42, DSP 0 (합성 전, 근거 약함) |
+| IP1 `ldpc_dec` | layered NMS(OMS는 쓰지 않음, 2026-11-30), Z = 128 lane, 메모리, shifter, 조기 종료, 통계 | 스케줄러·주소/ROM·shifter·메모리·ET·CSR·AXI는 RTL. lane datapath(CNU/VNU)는 RTL 먼저, 같은 포트의 Catapult 버전으로 QoR 비교(선택, D4) | 1 | LUT 20k~28k(shifter 8.2k + lane 10~15k + control 2~5k), BRAM36 42, DSP 0 (합성 전, 근거 약함). (2026-11-30 정정: LUT [추정] 22.3k~27.8k(IP1만), BRAM36 [계산] 64, DSP 0. 쓰기 shifter는 상대 shift로 없앰) |
 | IP2 `llr_gen` | 감지 구간 index -> LLR LUT | RTL, IP1 입력단에 붙임 | 2 | LUT 1k 미만 |
 | IP3 `ldpc_enc` | dual-diagonal encoder | RTL | 3 | 약 2k LUT |
 | IP5 `chan_emu` (선택) | xoshiro128** lane + 이산 역CDF | RTL | 4 (D8) | G = 8 lane 약 3k~5k LUT, BRAM36 4 |
 | top | AXI4-Lite CSR, HP AXI master, IP 간 stream, FER loop 모드 | RTL | 함께 | - |
 | BCH | - | C만 (D9) | - | - |
 
-- 시스템 합 [추정, 합성 전]: LUT 27k~40k(53,200의 51~75%), BRAM36 47~50. LUT가 빠듯하면 IP1의 P = 64가 첫 대안이다. 결정 D1(`scope.md` 10절 결정)은 LUT 추정이 합성 전 값이므로 N4 첫 모듈에서 구조 기준으로 다시 계산하고, 사용자 Vivado 리포트 전에는 확정 수치로 쓰지 않으며, lane 수를 parameter로 줄일 수 있게 설계한다고 정했다.
+- 시스템 합 [추정, 합성 전]: LUT 27k~40k(53,200의 51~75%), BRAM36 47~50. (2026-11-30 정정: IP1 BRAM36이 64가 되어 BRAM 합 47~50은 옛 값이다. IP2/IP3/IP5를 더한 합은 다시 계산하지 않았다. IP1 LUT [추정]이 22.3k~27.8k라 시스템 합이 넘칠 수 있고, 그 경우 P = 64(BRAM36 39, 549 cycle/iteration [계산])가 첫 대안이다.) LUT가 빠듯하면 IP1의 P = 64가 첫 대안이다. 결정 D1(`scope.md` 10절 결정)은 LUT 추정이 합성 전 값이므로 N4 첫 모듈에서 구조 기준으로 다시 계산하고, 사용자 Vivado 리포트 전에는 확정 수치로 쓰지 않으며, lane 수를 parameter로 줄일 수 있게 설계한다고 정했다.
 - 데이터 경로는 AXI DMA + AXI-Stream이 아니라 자체 HP AXI master로 정했다(D5, `scope.md` 4.2절). 근거는 서버에서 전 경로를 Questa로 검증할 수 있다는 점(DMA IP 모델은 Vivado가 생성해야 해 이 서버에서 검증 불가), 호출 비용, llm-pim-soc의 `axi_rd_eng`/`axi_wr_eng` 설계 재사용이다.
 
 ### 2.2 IP1 입출력과 메모리 (scope.md 4.3, 4.4절)
@@ -142,10 +143,10 @@ flowchart TB
 | DDR 입력 형식 1 (`llr_gen` 경유) | 구간 index 4 bit x 16개/beat -> 576 beat/codeword [계산]. IP2 단계에서 추가(D6) |
 | DDR 출력 | codeword당 정보 비트 1024 B + 상태 8 B(iteration 수, 성공 flag, syndrome 결과) |
 | golden 비교 단위 | codeword별 (출력 비트, iteration 수, 성공 flag). 내부 dump(layer별 APP)는 RTL TB에서만 |
-| APP 메모리 (ping-pong 2 codeword) | 1024 bit x 144, BRAM36 15 ((w_m, w_a) = (6, 8), [계산]) |
-| R 메모리 (edge별, v1) | 768 bit x 273, BRAM36 11 [계산] |
-| Q 버퍼 | 1152 bit x 35(겹침 시 70 deep), BRAM36 16 [계산] |
-| BRAM 합 | 15 + 11 + 16 = 42 / 140 [계산] |
+| APP 메모리 (ping-pong 2 codeword) | 1024 bit x 144, BRAM36 15 ((w_m, w_a) = (6, 8), [계산]) (2026-11-30 정정: LLR buffer 768 b x 144 BRAM36 12 + APP 1024 b x 72 BRAM36 16 + hard 128 b x 144 BRAM36 2. 이유: SDP RAM은 쓰기 포트가 하나라 ping-pong을 RAM 하나로 못 둠, `ip1_arch.md` 4.1~4.2절) |
+| R 메모리 (edge별, v1) | 768 bit x 273, BRAM36 11 [계산] (2026-11-30 정정: (6, 7, 8) 기준 896 bit x 273, BRAM36 14) |
+| Q 버퍼 | 1152 bit x 35(겹침 시 70 deep), BRAM36 16 [계산] (2026-11-30 정정: Q ring 1280 bit x 64 = {ha, d 9 bit}, BRAM36 20) |
+| BRAM 합 | 15 + 11 + 16 = 42 / 140 [계산] (2026-11-30 정정: 12 + 16 + 2 + 14 + 20 = **64 / 140** [계산], parity 사용 시 59) |
 
 - CN 메시지 압축 저장(R 압축, BRAM36 2 + FF 16,384)은 v2 실험이다(D2).
 
@@ -168,6 +169,8 @@ PC 프로파일 비중 [측정, PC]: hard 조건(raw BER 2.6e-3, 평균 2.15 ite
 - 표의 "IP1 [계산] 27.7 us"와 PC 측정(10 iteration이 아니라 평균 2.15~5.33 iteration)은 iteration 수 조건이 달라 직접 나누지 않는다. ARM 대비 가속비는 N3 이후에 계산한다.
 
 ## 3. 열린 항목과 한계
+
+- **새 위험 (2026-11-30)**: 차수 2 열(dual-diagonal)의 실패 모드. 방향성 frame `d_deg2`의 사슬 p1..p7(같은 lane에 오류 7개)이 hard 입력에서 상한 20 iteration에 실패한다(잔여 8 bit, 불만족 check 1개) [측정, agent 보고, `data/README.md` 2절]. N2b에서 chmax/mmax 비가 0.5인 형식((6,6), (5,6), (4,5))의 1~2 bit 실패로 관찰된 같은 계열이며 (6,7,x)에서는 없었다(`n2b_results.md` 1.6절). random 탐색 3,000 frame(+6 soft)에서는 parity 열에만 남는 실패가 0개였다. 값 수준 추적은 하지 않았고 error floor 판단(C3)과 함께 PL 채널 에뮬레이터의 깊은 FER에서 본다(`scope.md` 결정 추가 2의 위험 (b)).
 
 - 이 문서는 구현 전 그림이다. IP 경계의 포트, 타이밍, latency, valid/ready 여부는 `docs/spec/hierarchy.md`(N4 전에 고정)가 원본이 되며 아직 없다.
 - 자원, throughput, 가속비는 모두 [계산] 또는 [추정]이고 합성, 시뮬레이션, 보드 측정이 아니다. 특히 IP1의 LUT 20k~28k와 시스템 합 27k~40k는 근거가 약한 [추정]이다(`scope.md` 4.5절).

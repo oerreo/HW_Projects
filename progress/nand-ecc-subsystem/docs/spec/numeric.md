@@ -52,6 +52,8 @@ q  = #{ j in 0..npt-1 : u >= T[s][j] }         (grid region 0..npt, uint8)
 | et | 조기 종료: none, ET-A, ET-B | |
 | aupd | APP 갱신 규칙(4.4 phase 2): 0 = SAT(N2 규칙, 포화된 Q로 갱신), 1 = EXACT(포화 전 차이로 갱신) | 0, 1 |
 
+- 범위 밖 입력 LLR(N4-0 추가, `ip1_arch.md` 8.3, 결정 O13): decoder는 `|llr| ≤ 2^(wc-1)-1`을 전제한다. 그 밖의 int8 입력은 decoder 앞에서 `sat(x, 2^(wc-1)-1)`로 포화하고 그 codeword에 포화 표시(상태 bit `llr_sat`)를 남긴다. golden 정의는 `g_llr_sat` / `g_llr_sat_vec`(`src/gapi.c`, 범위 밖 개수 반환).
+
 ### 4.2 상태
 - `APP[v]` (wa bit), check마다 압축 상태 `(f1, f2, idx, sgn)`: `f1 = f(min1)`, `f2 = f(min2)`(보정 후 크기, 0..f(mmax)), `idx` = min1의 edge 위치(check 안 0..dc-1), `sgn` = Q 부호의 XOR. edge마다 `sq[e]` = Q의 부호(1 = 음수).
 - edge e(check의 위치 j)의 R: `m = (j == idx) ? f2 : f1`, `R = (sgn XOR sq[e]) ? -m : m`.

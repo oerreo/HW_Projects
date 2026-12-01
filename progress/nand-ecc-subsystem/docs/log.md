@@ -27,7 +27,7 @@
 - 기록상 주의: N2 파일 대부분은 검수 전에 문서 커밋 `ddcc0d9`에 함께 들어갔다(오케스트레이터가 `git add -A`로 범위를 넓게 잡은 실수). 검수는 이 항목의 재실행으로 사후에 했다. 함께 들어간 `__pycache__`는 제거.
 - 다음: N2b(형식 평가와 (6,6) 불안정 분석), N3(ARM baseline).
 
-## 2026-11-30: N2b 형식 평가와 (6,6) 불안정의 원인  [notion: pending]
+## 2026-11-30: N2b 형식 평가와 (6,6) 불안정의 원인  [notion: synced]
 - 원인(hw-worker, 값 수준 추적과 변형 실험): layered 갱신에서 `APP = sat_a(sat_m(APP - R_old) + R_new)`를 쓰면, Q가 포화된 edge에서 잘린 양(다른 layer들의 R 기여)을 그 layer들이 자기 차례에 다시 빼서 저장 APP이 `ch + ΣR`보다 작아진다. 포화 영역에서 한 check의 R이 약해지면 |Q|가 무너지고 그것이 이웃 약 33개의 R을 낮추는 되먹임으로 한 iteration에 수천 비트가 뒤집힌다. 추적 예(AWGN 4.2 dB): 오류 수 75, 27, 4, 1, 6, 8,200. 맞는 비트의 정확한 값은 85에서 48로 양수인데 저장 APP은 51에서 -3으로 내려감.
 - 변형 실험(agent 보고, FE(undetected), AWGN 20,000 frame / NAND hard 5,000 frame): 기준 (6,6,8) 132(76) / 391(108). 포화 전 차이로 갱신(EXACT) 0 / 0. 고정소수점 flooding 0 / 0. 포화 대칭 방식, 반올림 방식은 무관. undetected 11개는 모두 보낸 codeword와 거리 8,192(정보 비트 전체 반전 codeword).
 - (6,7,8) SAT도 같은 메커니즘을 가짐: 조기 종료 없이 40 iteration을 돌리면 맞게 수렴한 frame의 16~92%가 무너짐. EXACT는 0~2개.
@@ -39,7 +39,7 @@
 - 미확인: FER 1e-5 아래, 차수 2 열 실패 모드의 값 수준 추적, NAND frame에서 SAT 붕괴의 값 수준 추적, MSB/CSB page와 MLC 모델의 곡선, LUT 불일치 실험, offset을 모르는 상태의 read retry 탐색.
 - 다음: N3(test data 정리와 ARM baseline 프로그램), N4 시작 전 hierarchy 스펙.
 
-## 2026-11-30: N3 test data(G2)와 ARM baseline 프로그램  [notion: pending]
+## 2026-11-30: N3 test data(G2)와 ARM baseline 프로그램  [notion: synced]
 - 한 일(hw-worker): golden kernel 경계 API(`model/src/gapi.c`: layer 단위, CNU, shifter, decoder 전체, DPI 형 대응 표), 벡터 생성기와 세트 25개(방향성 13종, random, 표 2종. 파일은 커밋하지 않고 checksum만), `data/README.md`(외부, 방향성, random 세 종류), ARM bare-metal baseline 프로그램 `fpga/sw/`(기능 검사와 kernel별 프로파일, 조건 H1~H3, S1~S3), 호스트 테스트, XSCT 스크립트, `fpga/README.md`, `docs/spec/measure.md`.
 - 결과 [측정, 수퍼바이저 재실행]: `make test` 기존 50항목과 새 API 9항목 failed 0, 결정성 PASS, 대조 PASS, 벡터 25개가 커밋된 checksum과 일치. 호스트 테스트 `HOSTTEST items=20 fail=0`.
 - agent 보고: 64비트와 `-m32` 6조건 frame 비교 3,900개 mismatch 0, 결함 주입 3종 검출, XSCT stub 15 시나리오 PASS. PC 프로파일(참고): hard 0.755 ms/frame(decoder 84.8%), +6 soft 1.890 ms(93.9%), read 경로에서 decoder 비중 0.983~0.994.
@@ -49,7 +49,7 @@
 - 미확인: 벡터 checksum은 이 서버의 libm 기준(채널 표가 double로 생성됨. 다른 libm에서 달라질 수 있음).
 - 다음: N4(IP1 hierarchy 스펙 검토 후 RTL).
 
-## 2026-11-30: N4 준비: IP1 hierarchy와 마이크로아키텍처 스펙  [notion: pending]
+## 2026-11-30: N4 준비: IP1 hierarchy와 마이크로아키텍처 스펙  [notion: synced]
 - 한 일(hw-worker): `spec/hierarchy.md`(L0~L3 모듈, 포트와 latency, golden 대응, TB 방식, 구현 순서 N4-0~N4-9), `spec/ip1_arch.md`(메모리, shifter, 스케줄, 조기 종료, CSR과 DDR 형식, 자원, 열린 결정 O1~O17), `spec/ip1calc.py`(실제 base matrix로 cycle 단위 스케줄 모델), `spec/ip1perm.c`(열 순서 독립성 시험).
 - 결과 [계산, 수퍼바이저 재실행으로 출력 일치 확인]: split 순서에서 pipeline 깊이 4~10 모두 hazard 0, port 충돌 0, iteration당 273 cycle(조기 종료 판정 지연 3이면 276). 자연 순서는 311~359. scoreboard를 끄면 조기 종료 판정 대기에서 hazard 71개가 생겨 scoreboard가 필요함. 100 MHz 가정 throughput은 평균 iteration 4.23에서 정보 약 678 Mbps(HP 입력 한계 711 Mbps, 효율 1 가정).
 - agent 보고 [측정, golden C]: edge 순서를 바꾼 4가지 순서, 1,303 frame에서 APP, check 상태, 최종 hard, iteration 수가 모두 같음. 단 min1 위치는 동점에서 달라질 수 있음(558만 회).
