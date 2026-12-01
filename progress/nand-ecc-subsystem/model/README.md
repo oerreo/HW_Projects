@@ -29,6 +29,9 @@ C99, 표준 라이브러리만. `src/`는 PC와 ARM bare-metal에서 같은 소�
 | `tools/qc2alist.py` | 자체 code를 alist로(AFF3CT 입력) | - |
 | `tools/queue.sh`, `tools/aff.sh`, `tools/summ.py` | FER 설정 순차 실행(checkpoint 재시작), AFF3CT 실행, 결과 표(95% Wilson 구간) | - |
 | `tests/t.c`, `tests/tg.c`, `tools/det.sh` | `make test`(tg: golden API를 `dfix_decode` trace와 값 단위로 대조) | - |
+| `tests/tn4.c` | `make test`(N4-0): golden 추가 API G1~G4, G6, G7, G9 시험과 Questa DPI smoke 기대값(`DPIREF`) | - |
+| `tests/perm.c` | `make test`(N4-0, G8): 열 순서 독립성 시험(`docs/spec/ip1perm.c`를 이관), m128/s32/t8 | - |
+| `tools/ldsched.py`, `tools/romgen.py`, `tools/schedchk.py`, `tools/n4.sh`, `cfg/rom.cfg` | N4-0(G5): IP1 스케줄 기준 모델(`ip1calc.py`에서 이관), ROM package/ROM text/사건 목록 생성, `ip1calc.txt` 대조, `make test`의 N4 부분 | - |
 | `tools/vgen.c`, `tools/vec.sh`, `cfg/vec.cfg` | test vector 생성(방향성 + random, `../data/vec/`, `data/README.md`)과 checksum 비교 | - |
 | `cfg/` | 실행 설정(`r*` 외부 기준과 AWGN, `n*` NAND, `aff/*.args` AFF3CT 인자) | |
 | `results/` | 실행 결과 텍스트 | |
@@ -40,8 +43,10 @@ C99, 표준 라이브러리만. `src/`는 PC와 ARM bare-metal에서 같은 소�
 sh ../data/scripts/fetch.sh && sh ../data/scripts/build_aff3ct.sh   # 프로젝트 디렉토리 기준 경로는 data/README.md
 make                     # build/t, tg, fer, xdump, rtab, prof, dtr, pol, vgen  (gcc, -O2 -ffp-contract=off, -j1)
 make ext                 # C2 alist와 자체 code alist
-make test                # 단위 테스트 50항목 + golden API 9항목 + fer 결정성 + 고정소수점 교차 검사 + 벡터 재현
+make test                # 단위 50항목 + golden API 9항목 + N4 golden 12항목 + ROM/스케줄 5항목 + 순서 독립성 3 code
+                         #  + fer 결정성 + 고정소수점 교차 검사 + 벡터 재현
 make vec                 # test vector 생성(../data/vec/)과 ../data/scripts/vec.sha256 비교
+make rom                 # IP1 ROM package와 ROM text를 ../rtl/gen에 생성(make test는 생성 결과가 rtl/gen과 같은지만 검사)
 Q="cfg/r1.cfg ..." sh tools/queue.sh      # FER 실행 (job 파일로)
 sh tools/aff.sh                            # AFF3CT 교차 실행 (cfg/aff/*.args)
 CFG=cfg/tab.cfg ./build/rtab; CFG=cfg/prof.cfg ./build/prof
@@ -75,3 +80,53 @@ RTL TB가 DPI-C로 golden을 직접 부르고, 벡터 생성기(`tools/vgen.c`)�
 - DPI-C 형 대응: `gctx_t*`/`gch_t*` = `chandle`, `const char*` = `string`, `int` = `int`, `int8_t`/`uint8_t` 배열 = `byte` 배열, `int16_t` 배열 = `shortint` 배열, `uint32_t` = `int unsigned`, `uint64_t` = `longint unsigned`, `double` = `real`. 배열은 호출자가 크기만큼 잡는다(n, Z, layer edge 수 = Z x dc).
 - `src/`는 파일 I/O를 하지 않으므로 QC 표와 TLC 표는 텍스트로 넘긴다. 파일 경로를 받아 텍스트를 읽는 작은 shim은 N4의 TB 쪽(`tb/`)에 둔다.
 - trace 메모리: iteration x mb x layer edge x 10 B + iteration x (m x 6 + n x 3) B(m128, 20 iteration 약 8 MB).
+
+## golden API 추가 (N4-0, `docs/spec/hierarchy.md` 5절 G1~G9)
+`tests/tn4.c`가 각 함수를 독립 경로로 다시 계산해 대조한다(G1은 QC 규칙으로 syndrome bit, G2는 trace의 layer 출력에서 hard 변화를 다시 셈, G3는 lane 입력에서 par, G4는 ROM 순서 trace를 그 순서의 unit kernel로 재생해 idx까지 일치). 기존 API와 결과는 바뀌지 않는다(`make test`의 기존 50 + 9항목, 벡터 25개 checksum 그대로).
+
+| ID | 함수 | 내용 |
+|---|---|---|
+| G1 | `g_syndrome_vec(g, x, s[m])` | check별 syndrome bit(check r·Z + i = layer r, 행 i), 반환 = 불만족 수 |
+| G2 | `g_hchg(g)` | 마지막 decode의 hard 변화 수(`hard_changes`, 초기 hard = llr < 0 기준). iteration별은 `g_tr_etb` |
+| G3 | `g_tr_par(g, it, L, par[Z])`, `g_tr_etb(g, it, st[4])` | layer별 check의 par(phase 1에서 읽은 a 부호의 XOR), iteration 끝 {etb_sat, etb_chg, 그 iteration의 hard 변화, 누적} |
+| G4 | `g_cfg_order(g, L, cols)`, `g_layer_order(g, L, cols)` | layer L의 edge(열) 순서 지정(RTL ROM 읽기 순서). 이후 idx는 그 순서의 위치, trace의 edge 순서도 그 순서. L = -1이면 전부 오름차순 |
+| G5 | `tools/romgen.py`, `tools/ldsched.py` | 아래 "ROM 생성기" |
+| G6 | `g_pack_bits(bits, n, bytes)`, `g_status(iters, ok, nunsat, hchg, sat, w[2])` | DDR byte image(bit j → byte j/8 bit j%8), 상태 word(`ip1_arch.md` 8.3, hchg는 2^24 − 1에서 포화) |
+| G7 | `g_llr_sat(x, wc)`, `g_llr_sat_vec(in, n, wc, out)` | 범위 밖 입력 LLR을 ±(2^(wc−1) − 1)로 포화, 범위 밖 개수 반환(`numeric.md` 4.1) |
+| G8 | `tests/perm.c` | 열 순서 독립성 시험(`ip1perm.c` 이관). `tools/n4.sh`가 m128, s32, t8에서 실행(s32/t8은 고잡음 조건 2개 추가) |
+| G9 | `tests/tn4.c` | s32, t8에서 IP1 기본 구성의 trace 재생(오름차순과 ROM 순서) |
+
+## ROM 생성기 (N4-0, G5)
+`ip1calc.py`의 스케줄 부분(`orders`, `Sim`, `check`, `steady`, `cw_period`, `q_live_max`)을 code 표를 객체로 받게 바꿔 `tools/ldsched.py`로 옮겼다. 규칙(R1~R6)과 상수는 같고, `tools/schedchk.py`가 m128에서 `docs/spec/ip1calc.txt`의 [1] 62줄, [2]의 P별 cycle 3줄, [3]의 ORDER/ROM 33줄과 글자 단위로 같음을 확인한다(iteration당 273, ET 켬 276, hazard 0).
+
+실행: `make rom` 또는 `CFG=cfg/rom.cfg python3 -I -B tools/romgen.py`(인자 없음. `cfg/rom.cfg`의 단일 키는 같은 이름의 환경변수가 우선, `ROM_EV`는 사건 시나리오 하나로 `ev` 줄 전체를 대체).
+
+| 출력 | 위치 | 내용 |
+|---|---|---|
+| `ldpc_code_pkg_<code>.sv` | `rtl/gen/`(커밋) | package `ldpc_code_pkg`(이름은 code와 무관, 파일 목록으로 하나를 고름). 아래 표 |
+| `ldpc_rom_<code>.txt` | `rtl/gen/`(커밋) | `ip1calc.txt` [3]과 같은 형식의 ORDER/ROM 줄(`#` 머리줄 뒤). `tests/tn4.c`와 `tests/perm.c`가 ORDER RD 줄을 RTL 순서로 읽는다 |
+| `ev_<scenario>.txt` | `model/build/rom/`(커밋 안 함) | cycle 단위 사건 목록(아래) |
+
+package 내용(모두 `localparam int`, 엔트리 e = `LAYER_BASE[r]` + slot):
+| 이름 | 크기 | 값 |
+|---|---|---|
+| `CODE_NAME`, `MB`, `NB`, `Z`, `LZ`, `N`, `K`, `E`, `DC_MAX`, `DV_MAX`, `OTH` | - | code 크기, `LZ = clog2 Z`, `E` = block edge 수, `OTH = max(DV_MAX − 1, 1)` |
+| `CODE_HASH` | 32 bit | shift 표(mb x nb, int16 little-endian, 행 우선)의 FNV-1a 32(`ip1_arch.md` 8.1) |
+| `LAYER_DC`, `LAYER_BASE` | [MB] | layer의 block 열 수, ROM 시작 엔트리 |
+| `FIRST_L`, `LAST_L`, `UNL_SH` | [NB] | 열을 가진 첫/마지막 layer, unload 회전 `(Z − S[LAST][c]) mod Z` |
+| `SHIFT` | [MB][NB] | QC 표(−1 = 0 block) |
+| `RD_COL`, `RD_SHF`, `RD_SHR`, `RD_FST` | [E] | 읽기 slot의 열, LLR buffer에서 읽을 때 shift `S[r][c]`, APP에서 읽을 때 상대 shift `(S[r][c] − S[prev][c]) mod Z`(prev = 그 열의 직전 layer, 순환), 첫 읽기 flag(r = FIRST_L) |
+| `WR_COL`, `WR_RPOS`, `WR_NOTH` | [E] | 쓰기 slot의 열, 그 열의 읽기 slot(Q ring slot), 그 열을 가진 다른 layer 수 |
+| `WR_OL`, `WR_OSH` | [E][OTH] | 다른 layer(오름차순)와 syndrome 상대 shift `(S[r2][c] − S[r][c]) mod Z`. 쓰지 않는 칸 0 |
+
+사건 목록 `ev_<scenario>.txt`(시나리오 = `cfg/rom.cfg`의 `ev` 줄: code, D(P = Z/D, D > 1이면 abs 저장), L, B, ET, ET_LAT, QD, codeword 순서 `<iteration 수><e: ET 정지 | m: 상한 정지>`):
+```
+CHECK hazard <n> port <n>                     독립 검사기(ldsched.check) 결과
+C <cw> <start> <last_read> <last_write> <decision>         codeword별 시점(decision = last_write + ET_LAT, ET 끔이면 last_write)
+R <t> <cw> <it> <layer> <g> <col> <word> <qslot> <src> <shift>   읽기(APP 또는 LLR buffer와 R): src 1 = LLR buffer,
+                                                          shift = 읽기 shifter 양(rel: LLR이면 S[r][c], APP면 상대 shift;
+                                                          abs: ((g + S[r][c]) div D) mod P)
+W <t> <cw> <it> <layer> <g> <col> <word> <rpos> <qslot>         쓰기(APP, R, hard). Q ring 읽기는 t − B, slot = qslot
+```
+- t = 첫 읽기 주소 cycle을 0으로 한 cycle 번호, it는 1부터. ET 정지 codeword 뒤의 추측 읽기(it = N + 1, 쓰기 없음)도 R 줄로 남는다(판정 뒤 버려짐).
+- 같은 t 안에서는 R이 W보다 먼저(read-first RAM). 각 시나리오의 줄 수와 hazard/port는 `make test` 출력(`romgen: events ...`).

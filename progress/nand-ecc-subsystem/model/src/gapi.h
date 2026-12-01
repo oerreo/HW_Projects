@@ -94,4 +94,46 @@ int g_frame(const gctx_t *g, const gch_t *h, uint64_t seed, uint64_t stream, int
             uint8_t *u, uint8_t *cw, uint8_t *q, int8_t *llr);
 void g_rng_words(uint64_t seed, uint64_t stream, uint32_t *w, int nw);   /* raw xoshiro128** words */
 
+/* ================================================================ N4-0 additions (hierarchy.md 5, G1-G7) */
+/* G1: syndrome bit of every check, s[m] (check r*Z + i = layer r, row i), returns the unsatisfied count */
+int g_syndrome_vec(const gctx_t *g, const uint8_t *x, uint8_t *s);
+
+/* G2: hard decisions that changed during the last g_decode / g_decode_trace (dfix hard_changes; the
+ * initial hard = llr < 0 is not counted). Per iteration: g_tr_etb. */
+int g_hchg(const gctx_t *g);
+
+/* G3 (trace): par of every check of layer L in iteration it (XOR of the signs of the values read in
+ * phase 1, a < 0), Z entries; returns Z or -1 */
+int g_tr_par(const gctx_t *g, int it, int L, uint8_t *par);
+/* G3/G2 (trace): end of iteration it: st[0] etb_sat (no check had par 1), st[1] etb_chg (a hard decision
+ * changed in this iteration), st[2] hard changes in this iteration, st[3] cumulative hard changes up to
+ * the end of this iteration. ET-B stops when st[0] && !st[1]. Returns 0 or -1. */
+int g_tr_etb(const gctx_t *g, int it, int *st);
+
+/* G4: edge (block column) order of the checks of layer L, e.g. the RTL ROM read order (rtl/gen,
+ * model/tools/romgen.py). cols = a permutation of the layer's block columns. The decoder then processes
+ * the edges of every check of L in this order: the min1 position idx (g_tr_cn) is the position in this
+ * order (= the RTL read slot), ties resolved by "first in this order", and g_tr_layer / g_tr_lane use this
+ * edge order (g_tr_lane j = block column cols[j]). APP, R, hard, iterations and hard changes are the same
+ * as in ascending order (docs/spec/ip1_arch.md 7.2; tests/tn4.c and tests/perm.c). L = -1 restores
+ * ascending order for all layers. Keeps the decoder config. Returns 0, -1 on a bad argument.
+ * Allocates a code copy (with PLAT_ARENA call it once, not per frame). */
+int g_cfg_order(gctx_t *g, int L, const int *cols);
+/* active edge order of layer L (ascending unless set by g_cfg_order); returns dc */
+int g_layer_order(const gctx_t *g, int L, int *cols);
+
+/* G6: codeword bits -> DDR byte image (ip1_arch.md 8.3): bit j -> byte j/8, bit j%8 (LSB first),
+ * bytes[(n + 7) / 8], unused high bits of the last byte 0 */
+void g_pack_bits(const uint8_t *bits, int n, uint8_t *bytes);
+/* G6: status record of one codeword (ip1_arch.md 8.3): w[0] = [5:0] iters, [6] ok, [7] llr_sat,
+ * [26:16] nunsat; w[1] = [23:0] hchg. Out-of-field values: iters & 63, nunsat & 0x7FF; hchg saturates
+ * at 2^24 - 1 (not reachable with the codes here: hchg <= iters x n x dv_max = 63 x 9216 x 4). */
+void g_status(int iters, int ok, int nunsat, int hchg, int sat, uint32_t *w);
+
+/* G7: input LLR outside the decoder range (numeric.md 4.1, ip1_arch.md 8.3, O13): saturate to
+ * +-(2^(wc-1) - 1). g_llr_sat_vec writes out[n] (in place allowed) and returns how many inputs were
+ * outside the range (the llr_sat status bit is count > 0). */
+int g_llr_sat(int x, int wc);
+int g_llr_sat_vec(const int8_t *in, int n, int wc, int8_t *out);
+
 #endif

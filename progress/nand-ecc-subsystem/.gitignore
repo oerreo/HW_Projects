@@ -14,3 +14,12 @@ model/results/*.ck
 model/results/aff/*.part
 # python bytecode (model/tools/fixref.py imports qclib during make test)
 __pycache__/
+# sim (N4-0, as in llm-pim-soc): run directories, lock and transcripts are not committed; sim/tests,
+# sim/common and sim/run.sh are sources (the workspace .gitignore ignores every **/sim/*/, re-included here)
+sim/*/
+!sim/tests/
+!sim/common/
+sim/.run.lock
+sim/regression_*.log
+sim/.out*
+sim/.lint*

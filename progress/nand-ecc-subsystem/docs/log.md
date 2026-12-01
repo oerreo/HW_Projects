@@ -58,3 +58,10 @@
 - 미확인: 합성 관련 전부(LUT, 타이밍, BRAM 추론), 스케줄 모델과 RTL의 cycle 일치(N4에서 검사), P < Z일 때의 syndrome 구조 세부.
 - 운영(2026-11-30): 루트 볼륨(`/tmp`)이 가득 차 명령 실행이 막혔음. 이 워크스페이스의 `/tmp` 사용은 약 2 MB였고 원인은 다른 작업 디렉토리의 세션 임시 파일(합 90 GB 이상)로 보임. 사용자 지시로 툴 임시 디렉토리를 `~/claude-trace/research/rt/t`로 옮기고(`scripts/env.sh`), 하루 지난 임시 파일을 자동 삭제하게 함.
 - 다음: N4-0(golden 추가 API G1~G9, 시뮬레이션 환경, 재사용 leaf 이식).
+
+## 2026-12-01: N4-0 golden 추가 API, 시뮬레이션 환경, 재사용 leaf  [notion: pending]
+- 한 일(hw-worker): golden API G1~G9(`model/src/gapi.c` 추가, `tests/tn4.c`, 순서 독립성 시험 `tests/perm.c`), 스케줄 기준 모델과 ROM 생성기(`model/tools/ldsched.py`, `romgen.py`, `schedchk.py`), 생성물 `rtl/gen/ldpc_code_pkg_{m128,s32,t8}.sv`와 ROM text, `rtl/pkg/ldpc_pkg.sv`, DPI shim `tb/dpi/`, `sim/run.sh`와 cfg, llm-pim-soc에서 복사한 leaf 5종(`sync_fifo`, `ram_sdp`, `axi_rd_eng`, `axi_wr_eng`, `axil_slave`)과 TB, 공용 TB 부품.
+- 결과 [측정, 수퍼바이저 재실행]: `make test` rc 0(기존 50 + 9 항목, 새 API 12항목, 결정성, 대조 12구성 mismatch 0, 벡터 25개 checksum, ROM 생성물 일치, 스케줄 검사). `./sim/run.sh all` 78 run, fails 0. 회귀 뒤 임시 디렉토리에 남은 파일 0개(새 임시 경로에서의 첫 Questa 실행).
+- agent 보고: lint 경고 0. 스케줄 모델 출력이 `ip1calc.txt`와 글자 단위로 일치(273 / 276 cycle, hazard 0). RTL ROM 순서의 golden은 최종 결과가 오름차순과 같고 그 순서에서 min 위치까지 재생됨. 순서 독립성 m128 1,303, s32 1,703, t8 1,703 frame mismatch 0. ROM 검사 TB는 변이 2개를 검출.
+- 참고: 축소 code t8은 스케줄에서 scoreboard stall이 생겨 m128의 닫힌 cycle 식이 적용되지 않음(45 cycle/iteration).
+- 다음: N4-1(shifter), N4-2(lane datapath leaf).

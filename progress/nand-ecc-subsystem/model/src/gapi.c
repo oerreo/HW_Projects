@@ -24,7 +24,17 @@ struct gctx {
   int16_t *tapp;                /* [it][n] */
   uint8_t *thard;               /* [it][n] */
   int tr_used;                  /* iterations recorded in the last traced decode */
+  uint8_t *tpar;                /* [it][m] par per check (G3) */
+  int *tetb;                    /* [it][4] etb_sat, etb_chg, hard changes of the iteration, cumulative */
+  /* G4: edge order */
+  code_t cp;                    /* c with the edges of every check permuted (valid if have_cp) */
+  int have_cp;
+  int *ord;                     /* [mb][nb]: active block-column order per layer (dc entries used) */
+  long last_hchg;               /* hard_changes of the last decode (G2) */
 };
+
+/* code the decoder runs on: the permuted copy after g_cfg_order, otherwise the table as parsed */
+static const code_t *acode(const gctx_t *g) { return g->have_cp ? &g->cp : &g->c; }
 
 struct gch {
   chan_t ch;
@@ -42,7 +52,7 @@ int g_cfg(gctx_t *g, int wc, int wm, int wa, int corr, int par, int iters, int e
   if (corr == DF_NMS) fc.nms_num = par; else fc.oms_beta = par;
   fc.iters = iters; fc.et = et; fc.aupd = aupd;
   if (g->have_d) { dfix_free(&g->d); g->have_d = 0; }
-  if (dfix_init(&g->d, &g->c, &fc)) return -1;
+  if (dfix_init(&g->d, acode(g), &fc)) return -1;
   g->have_d = 1;
   g->fc = fc;
   return 0;
@@ -59,15 +69,21 @@ gctx_t *g_new(const char *qc_text)
   g->cw = plat_alloc((size_t)g->c.n);
   g->q = plat_alloc((size_t)g->c.n);
   g->llr = plat_alloc((size_t)g->c.n);
-  if (!g->u || !g->cw || !g->q || !g->llr || g_cfg_default(g)) { g_del(g); return NULL; }
+  g->ord = plat_alloc(sizeof(int) * (size_t)g->c.mb * g->c.nb);
+  if (!g->u || !g->cw || !g->q || !g->llr || !g->ord || g_cfg_default(g)) { g_del(g); return NULL; }
+  {
+    int L;
+    for (L = 0; L < g->c.mb; L++) g_layer_cols(g, L, g->ord + L * g->c.nb);
+  }
   return g;
 }
 
 static void tr_free(gctx_t *g)
 {
   plat_free(g->tl); plat_free(g->tf1); plat_free(g->tf2); plat_free(g->tidx); plat_free(g->tsgn);
-  plat_free(g->tapp); plat_free(g->thard);
+  plat_free(g->tapp); plat_free(g->thard); plat_free(g->tpar); plat_free(g->tetb);
   g->tl = NULL; g->tf1 = g->tf2 = NULL; g->tidx = g->tsgn = NULL; g->tapp = NULL; g->thard = NULL;
+  g->tpar = NULL; g->tetb = NULL;
   g->tr_iters = 0;
   g->tr_used = 0;
 }
@@ -77,7 +93,8 @@ void g_del(gctx_t *g)
   if (!g) return;
   tr_free(g);
   if (g->have_d) dfix_free(&g->d);
-  plat_free(g->u); plat_free(g->cw); plat_free(g->q); plat_free(g->llr);
+  plat_free(g->u); plat_free(g->cw); plat_free(g->q); plat_free(g->llr); plat_free(g->ord);
+  if (g->have_cp) code_free(&g->cp);
   if (g->c.row_ptr) code_free(&g->c);
   plat_free(g);
 }
@@ -125,6 +142,7 @@ static int finish(gctx_t *g, uint8_t *hard, int *iters, int *synd)
   if (hard) memcpy(hard, g->d.hard, (size_t)g->c.n);
   if (iters) *iters = g->d.iters_used;
   if (synd) *synd = code_syndrome(&g->c, g->d.hard);
+  g->last_hchg = g->d.hard_changes;
   return g->d.ok;
 }
 
@@ -179,6 +197,16 @@ static void tr_hook(void *user, int ev, const dfix_t *d, int it, int L)
     memcpy(g->tf2 + (size_t)it * c->m + L * c->Z, d->min2 + L * c->Z, sizeof(int16_t) * c->Z);
     memcpy(g->tidx + (size_t)it * c->m + L * c->Z, d->idx + L * c->Z, (size_t)c->Z);
     memcpy(g->tsgn + (size_t)it * c->m + L * c->Z, d->sgn + L * c->Z, (size_t)c->Z);
+    {
+      /* G3: par of check i = XOR of a < 0 over its edges (the same value dfix_decode folds into etb_sat) */
+      const int dc = ne / c->Z;
+      int i, j;
+      for (i = 0; i < c->Z; i++) {
+        int p = 0;
+        for (j = 0; j < dc; j++) p ^= d->lane_in[i * dc + j] < 0;
+        g->tpar[(size_t)it * c->m + L * c->Z + i] = (uint8_t)p;
+      }
+    }
   } else if (ev == DF_EV_LAYER_OUT) {
     const int ne = d->layer_edges;
     memcpy(tl_at(g, it, L, G_RNEW), d->rnew, sizeof(int16_t) * ne);
@@ -186,6 +214,12 @@ static void tr_hook(void *user, int ev, const dfix_t *d, int it, int L)
   } else if (ev == DF_EV_ITER_END) {
     memcpy(g->tapp + (size_t)it * c->n, d->app, sizeof(int16_t) * c->n);
     memcpy(g->thard + (size_t)it * c->n, d->hard, (size_t)c->n);
+    {
+      int *e = g->tetb + 4 * (size_t)it;
+      const long prev = it ? g->tetb[4 * ((size_t)it - 1) + 3] : 0;
+      e[0] = d->etb_sat; e[1] = d->etb_chg;
+      e[2] = (int)(d->hard_changes - prev); e[3] = (int)d->hard_changes;
+    }
     g->tr_used = it + 1;
   }
 }
@@ -208,7 +242,12 @@ int g_decode_trace(gctx_t *g, const int8_t *llr, uint8_t *hard, int *iters, int 
     g->tsgn = plat_alloc(it * c->m);
     g->tapp = plat_alloc(sizeof(int16_t) * it * c->n);
     g->thard = plat_alloc(it * c->n);
-    if (!g->tl || !g->tf1 || !g->tf2 || !g->tidx || !g->tsgn || !g->tapp || !g->thard) { tr_free(g); return -1; }
+    g->tpar = plat_alloc(it * c->m);
+    g->tetb = plat_alloc(sizeof(int) * 4 * it);
+    if (!g->tl || !g->tf1 || !g->tf2 || !g->tidx || !g->tsgn || !g->tapp || !g->thard || !g->tpar || !g->tetb) {
+      tr_free(g);
+      return -1;
+    }
     g->tr_iters = (int)it;
     g->tr_le = le;
   }
@@ -408,4 +447,140 @@ void g_rng_words(uint64_t seed, uint64_t stream, uint32_t *w, int nw)
   int i;
   rng_seed(&r, seed, stream);
   for (i = 0; i < nw; i++) w[i] = rng_next(&r);
+}
+
+/* ------------------------------------------------------------------------------- N4-0 additions */
+int g_syndrome_vec(const gctx_t *g, const uint8_t *x, uint8_t *s)
+{
+  const code_t *c = &g->c;
+  int r, e, cnt = 0;
+  for (r = 0; r < c->m; r++) {
+    int p = 0;
+    for (e = c->row_ptr[r]; e < c->row_ptr[r + 1]; e++) p ^= x[c->row_var[e]] & 1;
+    s[r] = (uint8_t)p;
+    cnt += p;
+  }
+  return cnt;
+}
+
+int g_hchg(const gctx_t *g) { return (int)g->last_hchg; }
+
+int g_tr_par(const gctx_t *g, int it, int L, uint8_t *par)
+{
+  if (it < 0 || it >= g->tr_used || L < 0 || L >= g->c.mb) return -1;
+  memcpy(par, g->tpar + (size_t)it * g->c.m + (size_t)L * g->c.Z, (size_t)g->c.Z);
+  return g->c.Z;
+}
+
+int g_tr_etb(const gctx_t *g, int it, int *st)
+{
+  if (it < 0 || it >= g->tr_used) return -1;
+  memcpy(st, g->tetb + 4 * (size_t)it, sizeof(int) * 4);
+  return 0;
+}
+
+/* rebuild cp from ord (same construction as docs/spec/ip1perm.c build_perm) */
+static int build_cp(gctx_t *g)
+{
+  const code_t *c = &g->c;
+  const int mb = c->mb, nb = c->nb, Z = c->Z;
+  int *rp = plat_alloc(sizeof(int) * ((size_t)c->m + 1)), *rv = plat_alloc(sizeof(int) * ((size_t)c->nedge + 1));
+  short *Sc = plat_alloc(sizeof(short) * (size_t)mb * nb);
+  int r, i, j, e = 0, rc = -1;
+  if (!rp || !rv || !Sc) goto out;
+  for (r = 0; r < mb; r++) {
+    const int dc = g_layer_cols(g, r, NULL);
+    for (i = 0; i < Z; i++) {
+      rp[r * Z + i] = e;
+      for (j = 0; j < dc; j++) {
+        const int col = g->ord[r * nb + j], s = c->S[r * nb + col];
+        rv[e++] = col * Z + (i + s) % Z;
+      }
+    }
+  }
+  rp[c->m] = e;
+  if (e != c->nedge) goto out;
+  if (g->have_cp) { code_free(&g->cp); g->have_cp = 0; }
+  if (code_from_rows(&g->cp, c->n, c->m, rp, rv)) goto out;
+  memcpy(Sc, c->S, sizeof(short) * (size_t)mb * nb);
+  g->cp.qc = 1; g->cp.mb = mb; g->cp.nb = nb; g->cp.Z = Z; g->cp.S = Sc; g->cp.k = c->k; g->cp.ddiag = c->ddiag;
+  Sc = NULL;
+  g->have_cp = 1;
+  rc = 0;
+out:
+  plat_free(rp); plat_free(rv); plat_free(Sc);
+  return rc;
+}
+
+int g_cfg_order(gctx_t *g, int L, const int *cols)
+{
+  const dfix_cfg_t fc = g->fc;
+  int nat = 1, r, j;
+  if (L == -1) {
+    for (r = 0; r < g->c.mb; r++) g_layer_cols(g, r, g->ord + r * g->c.nb);
+  } else {
+    int nat_cols[256], dc, k;
+    if (L < 0 || L >= g->c.mb || !cols) return -1;
+    dc = g_layer_cols(g, L, nat_cols);
+    for (j = 0; j < dc; j++) {           /* permutation of the layer's columns */
+      int found = 0;
+      for (k = 0; k < dc; k++) found += cols[k] == nat_cols[j];
+      if (found != 1) return -1;
+    }
+    for (j = 0; j < dc; j++) g->ord[L * g->c.nb + j] = cols[j];
+  }
+  for (r = 0; r < g->c.mb && nat; r++) {
+    int nat_cols[256], dc = g_layer_cols(g, r, nat_cols);
+    for (j = 0; j < dc; j++) nat &= g->ord[r * g->c.nb + j] == nat_cols[j];
+  }
+  if (g->have_d) { dfix_free(&g->d); g->have_d = 0; }
+  if (nat) {
+    if (g->have_cp) { code_free(&g->cp); g->have_cp = 0; }
+  } else if (build_cp(g)) {
+    return -1;
+  }
+  g->tr_used = 0;
+  return g_cfg(g, fc.wc, fc.wm, fc.wa, fc.corr, fc.corr == DF_NMS ? fc.nms_num : fc.oms_beta, fc.iters, fc.et,
+               fc.aupd);
+}
+
+int g_layer_order(const gctx_t *g, int L, int *cols)
+{
+  const int dc = g_layer_cols(g, L, NULL);
+  if (dc < 0) return -1;
+  if (cols) memcpy(cols, g->ord + L * g->c.nb, sizeof(int) * (size_t)dc);
+  return dc;
+}
+
+void g_pack_bits(const uint8_t *bits, int n, uint8_t *bytes)
+{
+  int j;
+  memset(bytes, 0, (size_t)(n + 7) / 8);
+  for (j = 0; j < n; j++) bytes[j / 8] |= (uint8_t)((bits[j] & 1) << (j % 8));
+}
+
+void g_status(int iters, int ok, int nunsat, int hchg, int sat, uint32_t *w)
+{
+  const uint32_t h = hchg < 0 ? 0u : (hchg > 0xFFFFFF ? 0xFFFFFFu : (uint32_t)hchg);
+  w[0] = ((uint32_t)iters & 0x3Fu) | ((uint32_t)(ok & 1) << 6) | ((uint32_t)(sat & 1) << 7) |
+         (((uint32_t)nunsat & 0x7FFu) << 16);
+  w[1] = h;
+}
+
+int g_llr_sat(int x, int wc)
+{
+  const int mx = (1 << (wc - 1)) - 1;
+  return df_sat(x, mx);
+}
+
+int g_llr_sat_vec(const int8_t *in, int n, int wc, int8_t *out)
+{
+  const int mx = (1 << (wc - 1)) - 1;
+  int i, cnt = 0;
+  for (i = 0; i < n; i++) {
+    const int x = in[i];
+    cnt += x > mx || x < -mx;
+    out[i] = (int8_t)df_sat(x, mx);
+  }
+  return cnt;
 }
