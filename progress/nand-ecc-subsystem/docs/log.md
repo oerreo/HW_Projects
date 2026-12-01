@@ -65,3 +65,12 @@
 - agent 보고: lint 경고 0. 스케줄 모델 출력이 `ip1calc.txt`와 글자 단위로 일치(273 / 276 cycle, hazard 0). RTL ROM 순서의 golden은 최종 결과가 오름차순과 같고 그 순서에서 min 위치까지 재생됨. 순서 독립성 m128 1,303, s32 1,703, t8 1,703 frame mismatch 0. ROM 검사 TB는 변이 2개를 검출.
 - 참고: 축소 code t8은 스케줄에서 scoreboard stall이 생겨 m128의 닫힌 cycle 식이 적용되지 않음(45 cycle/iteration).
 - 다음: N4-1(shifter), N4-2(lane datapath leaf).
+
+## 2026-12-01: N4-1, N4-2 IP1 leaf 모듈  [notion: pending]
+- 한 일(hw-worker): `rtl/l0/cyc_shift.sv`(cyclic shifter, source 선택, PIPE 0..2), `popcnt.sv`, `cnu_lane.sv`(Q 계산과 포화, min1/min2/idx/sign 누적, 보정), `vnu_lane.sv`(R 선택과 APP 갱신, AUPD parameter)와 전용 TB, cfg. golden은 DPI-C의 kernel 함수.
+- 결과 [측정, 수퍼바이저 재실행]: `./sim/run.sh all` 147 run, fails 0(기존 78 + 69). lint files 13, tops 9, 경고 0.
+- agent 보고: shifter는 N 128에서 전 shift x one-hot/one-cold lane x 두 source 전수. CNU는 한 edge 단계 전수(65,025 unit)와 작은 형식의 2-edge unit 전수((6,5)에서 3,814,209 unit), random 10^6 unit. VNU는 (8,7) 등 4개 형식에서 입력 전수(9,418,752개), AUPD 0과 1. 고의 결함 17개 모두 검출. latency가 localparam과 일치하는지 TB에서 검사.
+- 구조 기준 [계산, 합성 수치 아님]: shifter mux2 8,192(N 128, W 8, 두 source). lane당 FF는 CNU 53, VNU 37.
+- 스펙 보충 대상(문서에 없던 구현 선택): shifter PIPE 2의 중간 레지스터 위치, `popcnt`의 PIPE 범위, `cnu_lane`의 f1/f2 폭 W_M - 1, `vnu_lane`에서 load와 valid가 같은 cycle이면 이전 P2 사용. `hierarchy.md` 표에 반영할 것.
+- 미확인: 합성(LUT, 타이밍), 기본 외 parameter 조합의 lint, VNU의 실제 (a, R_old) 쌍 구성(N4-3 trace 재생에서 확인).
+- 다음: N4-3 이후(lane 배열, 메모리, 스케줄러, syndrome, core).
