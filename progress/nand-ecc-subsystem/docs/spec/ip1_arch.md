@@ -342,6 +342,7 @@ CODE=model/code/qc_m128.txt ORD=docs/spec/ip1calc.txt <작업 디렉토리>/t > 
 | 입력 | codeword k = `IN_ADDR + 9216 k`, byte j = 변수 j의 LLR(int8). 유효 범위 `|x| ≤ 2^(W_CH−1) − 1 = 31` | 1,152 beat/codeword. 하나의 read 명령(`9216 NCW` B)으로 batch 전체를 연속으로 읽는다(engine이 4 KiB/16 beat로 분할) |
 | 출력 hard | codeword k = `OUT_ADDR + 1152 k`(out_info면 1024 k), codeword bit j = byte j/8의 bit j%8(LSB 먼저), little-endian 64 bit beat | 144 beat(또는 128 beat)/codeword, codeword마다 write 명령 1개 |
 | 상태 | `STAT_ADDR + 8 k`: word 0 = [5:0] iters_used, [6] ok, [7] llr_sat(이 codeword의 입력이 포화됨), [26:16] nunsat(0..1024); word 1 = [23:0] hchg | 1 beat/codeword, write 명령 1개 |
+- 출력 hard의 codeword 간격(stride) OS는 image 길이 OB를 8 B의 배수로 올린 값이다(write 명령의 주소는 8 B 정렬이어야 함). m128(1,152 / 1,024)과 s32(288 / 256)는 OS = OB이고, 축소 code t8(OB 12)만 OS = 16이다. 버퍼 길이 검사(8.1 BAD_DESC)도 OS · NCW로 한다(N4-7에서 확인, `out_pack`).
 - 범위 밖 입력: `±31`로 포화하고 ERR.LLR_RANGE와 상태 bit 7을 세운다. golden은 범위 안 입력을 전제하므로(`numeric.md` 4.1) 포화된 codeword는 golden 비교 대상이 아니다(TB는 포화 규칙만 따로 검사).
 - batch: 지원. NCW개를 연속 주소로. 입력은 LLR buffer 두 반쪽으로 다음 codeword를 미리 적재하고, 출력은 hard RAM 두 반쪽으로 앞 codeword를 내보낸다.
 

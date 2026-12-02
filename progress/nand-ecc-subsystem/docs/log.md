@@ -98,3 +98,14 @@
 - 스펙과 다르게 한 곳: core parameter 추가(형식, AUPD), ET_LAT 3..min(8, MB + 2), 포트 `un_a_i`/`un_sh_o` 추가(out_pack용).
 - 미확인: 합성 수치 전부, core 수준의 중간 reset, 추측 읽기의 lane 값 비교(golden trace 없음), m128 분량은 계획(약 1,000 frame)보다 적은 489 codeword.
 - 다음: N4-7(`llr_load`, `out_pack`), N4-8(CSR, top).
+
+## 2026-12-02: N4-7 입력 적재와 출력 패킹 (`llr_load`, `out_pack`)  [notion: pending]
+- 한 일(hw-worker): `rtl/l1/llr_load.sv`(int8 LLR stream → LLR buffer 쓰기, 포화와 flag, half credit), `rtl/l1/out_pack.sv`(hard 반쪽 + 상태 → DDR byte image, WSTRB, out_info), 전용 TB와 cfg 6개. `out_pack` TB는 실제 `axi_wr_eng` + `axi_mem_slave`에 연결.
+- 결과 [측정, 수퍼바이저 재실행]: `make test` rc 0. `./sim/run.sh all` 381 run, fails 0(wall 1,054 s), 새 run 35개 모두 PASS. lint files 21, tops 17, 경고 0.
+- agent 보고 [측정, 시뮬레이션]: `llr_load` codeword 4,176개, lane 값 4,325,376개 비교, int8 256값 전부 수신. `out_pack` codeword 10,598개, beat 127,314개, 메모리 byte 1,005,052개 비교, out_en/stat_en/out_info 8조합. mismatch 0. mutation 17개 모두 검출.
+- 스펙 공백과 결정: t8은 출력 image 12 B라 codeword 간격이 8 B 정렬이 아니어서 쓰기 엔진이 명령을 거부함. 간격 OS = OB를 8의 배수로 올린 값(t8 16 B, m128과 s32는 그대로). `ip1_arch.md` 8.3에 반영(오케스트레이터). CSR의 버퍼 길이 검사도 OS · NCW(N4-8).
+- 스펙 보충(`hierarchy.md`): `out_pack` 포트 `start_i`, `st_half_i`, `un_a_o`/`un_sh_i` 추가, `done_o`는 codeword마다 마지막 명령의 B와 같은 cycle, 레코드 FIFO 2. `llr_load`의 `rdy_o`는 마지막 word 쓰기와 같은 cycle.
+- N4-8에서 할 것: `llr_load`의 `sat_cw_o`를 codeword 순서로 `out_pack`에 맞춰 주는 bit FIFO(top).
+- 운영: agent가 `sim/mut/`(커밋 제외 작업 디렉토리)의 `m.py`, `run.sh`를 덮어썼을 수 있다고 보고. 추적 파일 아님. 이전 mutation 재현 스크립트 일부에 영향 가능.
+- 미확인: 실제 core와의 연결(N4-8), `out_pack` 처리율(구조 계산값만), 합성 수치.
+- 다음: N4-8(`ldpc_dec_csr`, `ldpc_dec_top`).
