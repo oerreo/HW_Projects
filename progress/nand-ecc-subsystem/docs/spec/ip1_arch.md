@@ -222,6 +222,7 @@
 | 20 | 5,560 / 5,560 | 5,520 / 5,560 |
 - 주기 = 한 codeword의 첫 읽기부터 다음 codeword의 첫 읽기까지(입력이 준비돼 있을 때). 지연 = 첫 읽기부터 판정(ok)까지.
 - 닫힌 식: **ET 정지 276 N + 40**, **상한 정지 276 N**, 지연 276 N + 40. 40 = L 6 + 마지막 layer의 쓰기 34 + ET_LAT 3 − 3(마지막 iteration에는 판정 대기가 없음) [계산: 모델 값에서 확인한 분해]. 상한 정지는 다음 codeword 읽기가 마지막 layer의 쓰기와 겹치므로 꼬리가 없다.
+- 적용 범위(N4-6 측정, 모델 사건 목록과 같음): 위 표의 값은 idle 뒤 codeword와 같은 종류가 이어지는 정상 상태의 값이다. ET 정지 codeword는 앞 codeword가 ET 정지이거나 없을 때 지연과 주기가 276 N + 40이고, 상한 정지 codeword 바로 뒤의 ET 정지 codeword는 앞 codeword의 꼬리 때문에 12~13 cycle 길다(모델 `m128_mix` cw 3: 605 = 592 + 13). 상한 정지가 이어지면 주기는 276 N으로 수렴하지만(앞 몇 개는 273 N 등으로 짧음) 지연은 276 N + 40에서 늘어나 276 N + 53에 머문다(N 1: 316, 319, ..., 329, N 3: 868 → 881, N 4: 1,144 → 1,157). RTL core와 모델(`ldsched.py` `Sim`)은 이 값까지 cycle 단위로 같다(6.8).
 - 상한(`ITER_MAX`, 1..63)은 call마다 레지스터로 준다. 상한에 걸렸을 때의 ok는 mode에 따라 다르다: ET-A와 정지 없음은 S = 0 여부, ET-B는 마지막 iteration의 etb 조건(S = 0이어도 etb 조건이 아니면 ok = 0). 즉 ok = (mode = ET_NONE) ? `synd_zero_o` : 마지막 판정의 `stop_o`(6.4.1, golden `dec_fix.c`의 종료 조건으로 확인, 2026-12-02 수정).
 
 ### 6.6 출력 순서
@@ -236,6 +237,14 @@ codeword는 입력 순서대로 끝난다(decoder core 하나, 순차). codeword
 - **중단('stop')**: 판정 cycle d의 추측 읽기는 그대로 나가고 d + 1부터 다음 codeword를 읽는다(모델과 같음). 중단 때 scoreboard 계수, Q slot 상태, F/P2 상태, plan과 쓰기 파이프라인을 비운다. 이미 나간 추측 읽기의 phase 1(CNU, Q 쓰기)은 흘려보내고 결과는 쓰지 않는다. 그 사이 예측 plan된 phase 2 앞부분(Q 읽기, P2 load)이 판정 전에 나올 수 있으나 쓰기는 없다.
 - ET 판정은 iteration 끝(`et_iter_end_o`)마다 하나씩 순서대로 온다고 가정한다(ET 끔이어도 et_unit이 S 판정을 낸다). 미판정 수(plan 기준)가 0이어야 gate가 열린다. 설정(`iter_max_i`, `et_mode_i`)은 codeword의 첫 읽기에서 표본한다.
 - 경계: `P`가 Z의 약수가 아니거나 2의 거듭제곱이 아님, `QD`가 DC_MAX보다 작음(2의 거듭제곱일 필요 없음), `SH_PIPE` 1..2 밖, `ET_LAT` 1..14 밖, MB·D < 3, 열 3개 미만인 layer는 elaboration 실패.
+
+### 6.8 core 통합 (N4-6, `rtl/l2/ldpc_dec_core.sv`)
+포트는 `hierarchy.md` 3.4. 하위 모듈은 고치지 않고 배선했고, `dec_ctrl`에 et_unit 연결용 출력을 더했다.
+- **dec_ctrl 추가 출력**: `et_set_o`(쓰기의 check set), `et_w_it_o`(쓰기의 iteration tag), `et_par_first_o`(CNU 결과 unit이 iteration의 첫 unit), `et_mode_o`(가장 오래된 미판정 iteration의 codeword mode), `cw_iters_o`. `et_unit_it_o`의 의미를 iteration LSB에서 tag로 바꿨다. tag는 읽기 pointer가 새 iteration으로 갈 때마다(다음 iteration, 상한에서 다음 codeword, 'stop' 뒤 다음 codeword, 한 cycle에 한 번) 바뀌는 1 bit다. LSB는 홀수 N에서 상한 정지한 codeword의 iteration N과 다음 codeword의 iteration 1이 같은 bank를 써서(다음 codeword의 첫 unit이 판정 전에 bank를 덮어씀) ET-B의 상한 판정을 깨뜨린다(et_unit 규약 (1)). mode는 판정 큐에 codeword별로 실어 다음 codeword의 mode가 바뀌어도 판정은 자기 mode를 쓴다.
+- **결과**: 판정(et_unit `dec_valid_o`)마다 ok 후보 = (mode = ET_NONE) ? `synd_zero_o` : `stop_o`와 `hchg_o`를 잡고, dec_ctrl `cw_done`(판정 + 1)에서 iters/half와 함께 단계에 넣고, 같은 판정의 `nunsat_valid_o`(판정 + MB + 4 − ET_LAT) 다음 cycle에 `cw_done_o`. 판정 간격(≥ MB + 2)보다 nunsat가 먼저 오므로 큐가 필요 없다. 조건 ET_LAT ≤ MB + 2(nunsat가 cw_done 단계 뒤에 옴)는 elaboration에서 검사한다(t8은 ET_LAT 3..6).
+- **datapath 배선**: 읽기 shifter의 d2 = LLR word의 W_A 부호 확장, R_old는 SH_PIPE개 레지스터(enable = 읽기 valid)로 shifter 출력에 맞춤, Q ring 쓰기 데이터 = `cnu_array` `q_o`(t + A), `vnu_array`의 q = Q ring 읽기 데이터(w − 1), et_unit `ha_i` = `h_o ^ dlt_o`. P < Z 쓰기 역회전은 {h, APP} 묶음 `cyc_shift`(PIPE 0, 회전량 (P − `wsh_o`) mod P) 하나. R RAM은 회전 없이 lane(check) 순서.
+- **검증** (`tb/ldpc_dec_core`, `sim/tests/ldpc_dec_core_{m128,s32,t8}.cfg`): golden `gd_decode_trace`(ROM 순서)와 읽기마다 LI/ROLD/Q, unit마다 f1/f2/idx/sgn/par, 쓰기마다 APP/RNEW/h/δ와 RAM 쓰기 데이터, iteration 끝마다 APP RAM 전체와 hard 반쪽, 판정(synd_zero, etb_ok, stop, hchg, mode, 시점), nunsat, 결과 레코드, 출력 hard를 비교한다. 수치와 run 목록은 N4-6 보고.
+- **cycle [측정, Questa]**: 모델 사건 목록(`model/build/rom/ev_*.txt`) 시나리오 21개(m128 15, s32 3, t8 3: ET 정지/상한 혼합, ET 끔, P 64/32/16/4, ET_LAT 5, SH_PIPE 2, QD 48/40)에서 frame을 시나리오의 iteration 수에 맞춰 골라 돌리면 모든 codeword의 시작과 판정 cycle이 모델과 같다. 닫힌 식: ET 정지(앞이 ET 정지 또는 idle) 지연 = 주기 = 276 N + 40(N 1, 2, 3, 4에서 확인), 상한 정지 첫 codeword 지연 276 N + 40, 상한 정지 정상 상태 주기 276 N과 지연 276 N + 53(6.5 끝). `cw_done_o` = 판정 + 10(m128/s32, ET_LAT 3). iteration 시작 간격(it ≥ 2): P 128에서 273 또는 276, P 64 546/549, P 32 1,092/1,095(정상 상태 276/549/1,095, 앞쪽 iteration은 읽기가 앞서 3 cycle 짧음).
 
 ## 7. golden과의 bit-exact 대응
 
@@ -395,7 +404,7 @@ CODE=model/code/qc_m128.txt ORD=docs/spec/ip1calc.txt <작업 디렉토리>/t > 
 | 넓고 얕은 RAM의 LUTRAM 추론 | LUT 초과 | 4.6 |
 | parity bit 매핑 | 59 대 64 | 64 기준으로 예산, parity는 여유로만 |
 | idx 동점 규칙 | TB 오검출 | 7.2: 동점 인식 비교 또는 RTL 순서 golden |
-| P < Z의 ET-A | 미설계 | P = 128이 기본 |
+| P < Z의 ET-A | 설계와 구현 완료(6.4.1), core에서 P 64/32 mismatch 0(N4-6) | 합성 수치는 없음 |
 | HP 실효 대역폭 | 입력 한계(711 Mbps)가 더 낮을 수 있음 | RD_STALL로 분리 측정 |
 
 ## 11. 확인하지 못한 것

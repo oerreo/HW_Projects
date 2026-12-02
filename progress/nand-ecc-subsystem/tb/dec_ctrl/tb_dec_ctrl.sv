@@ -16,7 +16,11 @@
 //             read (iteration > 1) the write of the same layer in the previous iteration, each LLR read the half
 //             loaded for its codeword and not released (read-first: writes of the same cycle are not seen)
 //   pipeline  src/sh at t+1, CNU controls at t+A-1, Q write at t+A (slot = read count mod QD), Q read at w-B and
-//             VNU at w-1 for every write w, et_unit_it_o at t+A+1 after a unit's last read
+//             VNU at w-1 for every write w, et_unit_it_o (iteration tag) and et_par_first_o at t+A+1 after a
+//             unit's last read; the tag model toggles whenever the read pointer moves to a new iteration or a
+//             'stop' moves it to the next codeword (once per cycle); writes carry the tag of their iteration
+//             (et_w_it_o) and their check set (et_set_o); et_mode_o at each decision = the mode of the decided
+//             codeword; cw_iters_o with cw_done_o = iterations used (N4-6 interface)
 //   Q ring    a Q write never overwrites an entry whose phase-2 read has not happened (overflow); the entry a
 //             write consumes (snapshot at its Q read) is the one its read produced
 //   F / P2    shadow of the CNU result register F (loaded 2 cycles after the last CNU edge) and P2 (vnu_load_o):
@@ -76,7 +80,10 @@ module tb_dec_ctrl;
   logic [CW-1:0]        un_a = '0;
   logic                 llr_rel, llr_re, app_re, r_re, src, cnu_valid, cnu_first, cnu_last, mask, q_we, q_re,
                         vnu_load, vnu_valid, app_we, r_we, hd_we, et_w_valid, et_first, et_iter_end, et_cw_clr,
-                        et_unit_it, cw_start, cw_done, cw_half, busy, in_wait, hd_wait;
+                        et_unit_it, cw_start, cw_done, cw_half, busy, in_wait, hd_wait, et_w_it, et_par_first;
+  logic [((D > 1) ? $clog2(D) : 1)-1:0] et_set;
+  logic [1:0]           et_mode_o;
+  logic [ITER_W-1:0]    cw_iters;
   logic [LLR_AW-1:0]    llr_raddr, hd_waddr;
   logic [APP_AW-1:0]    app_raddr, app_waddr;
   logic [R_AW-1:0]      r_raddr, r_waddr;
@@ -103,6 +110,8 @@ module tb_dec_ctrl;
     .et_w_valid_o (et_w_valid), .et_layer_o (et_layer), .et_first_o (et_first), .et_noth_o (et_noth),
     .et_ol_o (et_ol), .et_osh_o (et_osh), .et_iter_end_o (et_iter_end), .et_cw_clr_o (et_cw_clr),
     .et_unit_it_o (et_unit_it), .et_dec_i (et_dec), .et_stop_i (et_stop),
+    .et_set_o (et_set), .et_w_it_o (et_w_it), .et_par_first_o (et_par_first), .et_mode_o (et_mode_o),
+    .cw_iters_o (cw_iters),
     .un_a_i (un_a), .un_sh_o (un_sh),
     .cw_start_o (cw_start), .cw_done_o (cw_done), .cw_half_o (cw_half), .busy_o (busy), .in_wait_o (in_wait),
     .hd_wait_o (hd_wait)
@@ -164,6 +173,11 @@ module tb_dec_ctrl;
   // per codeword plan / configuration
   int  plan_n[$], plan_e[$];       // event plan: iterations and stop kind (1 = ET stop)
   int  cfg_itmax[$], cfg_et[$], stop_at[$];  // applied configuration (recorded at the first read)
+  int  cfg_mode[$];
+  // iteration tag model: tag at the read pointer, toggle request of this cycle, tag of (cw, it)
+  bit  rp_tag, rp_tog;
+  bit  it_tag[longint];
+  int  dec_itq[$], done_it[$];
   int  nx_itmax, nx_et, nx_stop;   // configuration on the inputs for the next codeword
   int  started = 0, done = 0;
   // LLR halves: 0 empty, 1 loading, 2 ready
@@ -193,7 +207,7 @@ module tb_dec_ctrl;
   int     q_st[QD], q_rd_t[QD];
   longint slot_of_tag[longint];     // read tag -> Q slot
   // history rings
-  typedef struct { bit v; int cw, it, r, g, j, slot, sh, src; bit last, first, mask, dead; } rh_t;
+  typedef struct { bit v; int cw, it, r, g, j, slot, sh, src; bit last, first, mask, dead, tag; } rh_t;
   rh_t    rh[HM];
   typedef struct { bit v; int slot; longint tag; int st; } qh_t;
   qh_t    qh[HM];
@@ -291,7 +305,8 @@ module tb_dec_ctrl;
   // ---------------------------------------------------------------------------------------------
   task automatic env_init();
     started = 0; done = 0;
-    cfg_itmax.delete(); cfg_et.delete(); stop_at.delete();
+    cfg_itmax.delete(); cfg_et.delete(); stop_at.delete(); cfg_mode.delete();
+    rp_tag = 0; rp_tog = 0; it_tag.delete(); dec_itq.delete(); done_it.delete();
     for (int h = 0; h < 2; h++) begin lh_st[h] = 0; hh_st[h] = 0; lh_rdy_t[h] = 0; hh_free_t[h] = 0; end
     ld_next_h = 0; ld_next_cw = 0; ld_due = -1; rel_cnt = 0;
     hd_due_q.delete();
@@ -434,6 +449,7 @@ module tb_dec_ctrl;
         if (!run) c_cred.fail($sformatf("cycle %0d: codeword started with run_i = 0", c)); else c_cred.pass();
         cfg_itmax.push_back((nx_itmax == 0) ? 1 : nx_itmax);
         cfg_et.push_back(nx_et != 0);
+        cfg_mode.push_back(nx_et);
         stop_at.push_back(nx_stop);
         cw_start_t.push_back(c);
         if (t0 < 0) t0 = c;
@@ -441,6 +457,7 @@ module tb_dec_ctrl;
         rp_new = 0;
       end else if (cw_start) c_ord.fail($sformatf("cycle %0d: cw_start_o inside a codeword", c));
       if (!it_start.exists(longint'(cw) * 64 + it)) it_start[longint'(cw) * 64 + it] = c;
+      if (r == 0 && g == 0 && j == 0) it_tag[longint'(cw) * 64 + it] = rp_tag;
       col = rdo[r][j];
       fl  = (it == 1) && (first_l[col] == r);
       w   = word_of(r, col, g);
@@ -471,7 +488,7 @@ module tb_dec_ctrl;
       // Q slot of this read
       tg = etag(cw, it, r, g, j);
       slot_of_tag[tg] = nreads % QD;
-      rh[hm(c)] = '{1, cw, it, r, g, j, nreads % QD, sh_e, fl, (j == dc[r] - 1), (j == 0), (it == 1), 0};
+      rh[hm(c)] = '{1, cw, it, r, g, j, nreads % QD, sh_e, fl, (j == dc[r] - 1), (j == 0), (it == 1), 0, rp_tag};
       nreads++;
       // event list
       if (mode == 0) ev_read(c, cw, it, r, g, j, col, w, fl);
@@ -485,6 +502,7 @@ module tb_dec_ctrl;
           if (r < MB - 1) rp_r++;
           else begin
             rp_r = 0;
+            rp_tog = 1;
             if (it == 1) rd_last_it1_t = c;
             if (it < cfg_itmax[cw]) rp_it++;
             else begin rp_it = 1; rp_cw++; rp_new = 1; end
@@ -517,7 +535,9 @@ module tb_dec_ctrl;
         c_pipe.fail($sformatf("cycle %0d: q_we %0d slot %0d exp %0d slot %0d", c, q_we, q_waddr, hq.v, hq.slot));
       else c_pipe.pass();
       if (hu.v && hu.last) begin
-        if (et_unit_it !== 1'(hu.it)) c_pipe.fail($sformatf("cycle %0d: et_unit_it %0d exp %0d", c, et_unit_it, hu.it & 1));
+        if (et_unit_it !== hu.tag || et_par_first !== (hu.r == 0 && hu.g == 0))
+          c_pipe.fail($sformatf("cycle %0d: et_unit_it %0d par_first %0d exp %0d %0d (cw %0d it %0d layer %0d g %0d)", c,
+                      et_unit_it, et_par_first, hu.tag, (hu.r == 0 && hu.g == 0), hu.cw, hu.it, hu.r, hu.g));
         else c_pipe.pass();
       end
       // Q ring write (occupant check)
@@ -551,8 +571,12 @@ module tb_dec_ctrl;
         fin_now   = dec_fin[0];
         abort_now = dec_ab[0];
         dec_cw_now = dec_cwq[0];
+        if (et_mode_o !== 2'(cfg_mode[dec_cw_now]))
+          c_pipe.fail($sformatf("cycle %0d: decision of cw %0d with et_mode_o %0d, codeword mode %0d", c, dec_cw_now, et_mode_o, cfg_mode[dec_cw_now]));
+        else c_pipe.pass();
+        if (fin_now) done_it.push_back(dec_itq[0]);
         void'(dec_t.pop_front()); void'(dec_s.pop_front()); void'(dec_fin.pop_front()); void'(dec_ab.pop_front());
-        void'(dec_cwq.pop_front());
+        void'(dec_cwq.pop_front()); void'(dec_itq.pop_front());
         if (fin_now) begin
           done_due.push_back(c + 1);
           done_half.push_back(dec_cw_now % 2);
@@ -567,6 +591,7 @@ module tb_dec_ctrl;
                    dec_cw_now, ew_it_aborted, rp_cw, rp_it, rp_new));
       else c_ord.pass();
       rp_cw = dec_cw_now + 1; rp_it = 1; rp_r = 0; rp_g = 0; rp_j = 0; rp_new = 1;
+      rp_tog = 1;
       for (int s = 0; s < QD; s++) if (q_st[s] == 1) begin
         if ((q_tag[s] >> 6) / 8 / 16 % 64 <= ew_it_aborted && ((q_tag[s] >> 6) / 8 / 16 / 64) == dec_cw_now)
           c_q.fail($sformatf("cycle %0d: abort while Q slot %0d holds an unconsumed entry %0d of a kept iteration", c, s, q_tag[s]));
@@ -577,9 +602,10 @@ module tb_dec_ctrl;
 
     // ---- codeword done
     if (done_due.size() > 0 && done_due[0] == c) begin
-      int h = done_half.pop_front();
+      int h = done_half.pop_front(), ni = done_it.pop_front();
       void'(done_due.pop_front());
-      if (!cw_done || cw_half !== 1'(h)) c_cred.fail($sformatf("cycle %0d: cw_done %0d half %0d, expected done of half %0d", c, cw_done, cw_half, h));
+      if (!cw_done || cw_half !== 1'(h) || cw_iters !== ITER_W'(ni))
+        c_cred.fail($sformatf("cycle %0d: cw_done %0d half %0d iters %0d, expected done of half %0d after %0d iterations", c, cw_done, cw_half, cw_iters, h, ni));
       else c_cred.pass();
       if (hh_st[h] != 0) c_cred.fail($sformatf("cycle %0d: hard half %0d handed out twice", c, h));
       hh_st[h] = 1;
@@ -612,6 +638,8 @@ module tb_dec_ctrl;
 
     // ---- configuration for the next codeword
     if (cw_start) next_cfg();
+    // ---- iteration tag: one toggle per cycle (next iteration read pointer, or a 'stop')
+    if (rp_tog) begin rp_tag ^= 1'b1; rp_tog = 0; end
   endtask
 
   function automatic bit evw_exists_rel(int c);
@@ -640,7 +668,8 @@ module tb_dec_ctrl;
     // addresses and ET fields
     bad = (app_waddr !== APP_AW'(ai)) || (r_waddr !== R_AW'(rai)) || (hd_waddr !== LLR_AW'(hai)) ||
           (et_layer !== LW'(r)) || (et_first !== etf) || (et_iter_end !== itlast) || (et_cw_clr !== cwfirst) ||
-          (D > 1 && wsh !== PW'(rd_shift(r, col, g, 0)));
+          (D > 1 && wsh !== PW'(rd_shift(r, col, g, 0))) || (D > 1 && et_set !== $bits(et_set)'(g)) ||
+          !it_tag.exists(longint'(cw) * 64 + it) || (et_w_it !== it_tag[longint'(cw) * 64 + it]);
     n = 0;
     for (int r2 = 0; r2 < MB; r2++) if (r2 != r && has(r2, col)) begin
       bad |= (et_ol[n*LW +: LW] !== LW'(r2)) || (et_osh[n*LZ +: LZ] !== LZ'((SHIFT[r2][col] - SHIFT[r][col] + Z) % Z));
@@ -696,6 +725,7 @@ module tb_dec_ctrl;
           if (t <= last_dec_t) t = last_dec_t + 1;
           last_dec_t = t;
           dec_t.push_back(t); dec_s.push_back(st); dec_fin.push_back(fin); dec_ab.push_back(ab); dec_cwq.push_back(cw);
+          dec_itq.push_back(it);
           if (ab) ew_it_aborted = it;
           if (fin) begin
             int exp_n = cfg_et[cw] ? ((stop_at[cw] < cfg_itmax[cw]) ? stop_at[cw] : cfg_itmax[cw]) : cfg_itmax[cw];

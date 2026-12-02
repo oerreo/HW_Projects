@@ -7,6 +7,7 @@
 | `pkg/` | `ldpc_pkg.sv`: 형식 parameter(W_CH, W_M, W_A, NMS_NUM, AUPD)와 공통 상수(N4-0) |
 | `gen/` | `model/tools/romgen.py`가 만든 code별 ROM package `ldpc_code_pkg_<m128/s32/t8>.sv`(package 이름은 모두 `ldpc_code_pkg`, 파일 목록으로 하나를 고름)와 같은 내용의 ROM text. 손으로 고치지 않는다(`make rom` in `model/`, 형식은 `model/README.md` "ROM 생성기"). `make test`가 최신인지 검사 |
 | `l0/`, `l1/` | leaf와 L1 모듈. `l0/dec_rom.sv`, `l1/dec_ctrl.sv`는 `ldpc_code_pkg`를 import하므로 파일 목록에 code package 하나가 필요하다(lint는 m128) |
+| `l2/` | `ldpc_dec_core.sv`: decoder core(N4-6). `dec_ctrl`, `ram_sdp` x 5, 읽기 `cyc_shift`, `cnu_array`, `vnu_array`, P < Z 쓰기 역회전 `cyc_shift`, `et_unit`의 인스턴스와 배선, 그리고 결과 레코드 control. `ldpc_code_pkg` import |
 
 ## 다른 프로젝트에서 복사한 파일 (N4-0, 2026-11-30)
 같은 워크스페이스의 자작 코드(`progress/llm-pim-soc`)에서 복사했다. 각 파일 첫 줄에 출처와 원본 commit을 적었고 그 한 줄 외에는 바꾸지 않았다. 원본의 단독 TB도 함께 복사해 이 프로젝트의 회귀(`./sim/run.sh all`)에서 원본과 같은 run으로 다시 통과시켰다.

@@ -87,3 +87,14 @@
 - 통합 때 맞출 것: `et_unit`의 입력 `w_set_i`, `w_it_i`, `par_valid_i`, `par_first_i`를 `dec_ctrl`이 아직 내지 않음(두 agent가 따로 구현). N4-6에서 `dec_ctrl`에 추가하고 dec_ctrl TB를 다시 돌린다.
 - 미확인: 합성 수치 전부, `dec_ctrl`과 `et_unit`의 규약 일치(N4-6), 기본 외 parameter 조합의 lint.
 - 다음: N4-6(`ldpc_dec_core`).
+
+## 2026-12-02: N4-6 decoder core 통합 (`ldpc_dec_core` G4)  [notion: pending]
+- 한 일(hw-worker): `rtl/l2/ldpc_dec_core.sv`(하위 모듈 배선, 메모리 5개, 결과 레코드), `tb/ldpc_dec_core`, cfg 3개. `dec_ctrl`에 et_unit 연결용 출력 추가(`et_set_o`, `et_w_it_o`, `et_par_first_o`, `et_mode_o`, `cw_iters_o`), `et_unit_it_o`를 iteration LSB에서 전역 tag로 변경. `et_unit`은 수정 없음.
+- 결과 [측정, 수퍼바이저 재실행]: `make test` rc 0. `./sim/run.sh all` 346 run, fails 0(wall 1,203 s). core run 74개 모두 PASS. lint files 19, tops 15, 경고 0.
+- agent 보고 [측정, 시뮬레이션]: golden 비교 mismatch 0. m128 489 codeword(lane 값 비교 6.68억), s32 2,522(9.12억), t8 8,409(단일 오류 96, 이중 오류 4,560 전수 포함). P 128/64/32, ET-A/ET-B/정지 없음, ITER_MAX 1 포함, ET_LAT 3/5/6/8, QD 48/40/35/10/9, random 지연. mutation 18개 모두 검출.
+- cycle [측정, agent 보고]: 모델 사건 목록 21 시나리오 102 codeword의 시작과 판정 cycle이 모델과 일치. ET 정지 276 N + 40(N 1~4 확인). `cw_done_o` = 판정 + 10(ET_LAT 3).
+- 발견(tag): iteration LSB를 ET-B bank 선택에 쓰면 홀수 N 상한 정지 codeword의 마지막 iteration과 다음 codeword의 iteration 1이 같은 bank를 써서 판정이 깨짐. 전역 tag로 고침(mutation dm1로 검출 확인).
+- 스펙 보충(`ip1_arch.md` 6.5, 6.8, 11절 표): 6.5의 닫힌 식은 idle 뒤 또는 같은 종류가 이어지는 정상 상태 값. 상한 정지가 이어지면 지연은 276 N + 53, 상한 정지 바로 뒤의 ET 정지 codeword는 12~13 cycle 김. RTL과 스케줄 모델이 같은 값이라 표의 적용 범위 문제로 판단.
+- 스펙과 다르게 한 곳: core parameter 추가(형식, AUPD), ET_LAT 3..min(8, MB + 2), 포트 `un_a_i`/`un_sh_o` 추가(out_pack용).
+- 미확인: 합성 수치 전부, core 수준의 중간 reset, 추측 읽기의 lane 값 비교(golden trace 없음), m128 분량은 계획(약 1,000 frame)보다 적은 489 codeword.
+- 다음: N4-7(`llr_load`, `out_pack`), N4-8(CSR, top).

@@ -15,11 +15,12 @@
 //   t+1      src_o (1 = LLR buffer), sh_o                               shifter input (source select)
 //   t+A-1    cnu_valid_o, cnu_first_o, cnu_last_o, mask_o (it 1: R_old = 0), slot_o   lane / CNU input
 //   t+A      q_we_o, q_waddr_o                                          Q ring write {ha, d}
-//   t+A+1    et_unit_it_o <= iteration LSB of the unit whose last read was at t (CNU result in F)
+//   t+A+1    et_unit_it_o, et_par_first_o of the unit whose last read was at t (with its CNU res_valid)
 // Write at cycle w (the APP, R and hard RAM write of one block word):
 //   w-B      q_re_o, q_raddr_o (Q slot of the edge); vnu_load_o on the first write of a unit (P2 <- F)
 //   w-1      vnu_valid_o, rpos_o
-//   w        app_we_o, r_we_o, hd_we_o (+ waddr), wsh_o (P < Z inverse rotation), ET outputs
+//   w        app_we_o, r_we_o, hd_we_o (+ waddr), wsh_o (P < Z inverse rotation), ET outputs (et_set_o,
+//            et_w_it_o, ...)
 // A write is planned A cycles before its Q ring read (plan cycle y = w - (L - 1)); the plan is what lets
 // the Q ring rule R3 see a slot as free A cycles before its phase-2 read, as the reference model does.
 //
@@ -51,7 +52,13 @@
 // cw_done_o (cycle after the final decision) hands the half (cw_half_o) to the output.
 // ET interface: et_iter_end_o with the last write of every iteration; et_unit answers one et_dec_i pulse
 // per iteration end, in order, with et_stop_i (used only in ET modes 1, 2). The final decision of a
-// codeword is the one of its last iteration (limit) or the first 'stop' (ET on).
+// codeword is the one of its last iteration (limit) or the first 'stop' (ET on). Iteration tag (et_unit
+// contract 1, N4-6): one global bit that toggles whenever the read pointer moves to a new iteration (next
+// iteration, next codeword at the limit, next codeword after a 'stop'); it goes with the unit to its CNU
+// result (et_unit_it_o, et_par_first_o = layer 0 and check set 0) and to its writes (et_w_it_o). et_mode_o is
+// the ET mode of the codeword whose decision is the oldest pending one (et_unit mode_i: stop_o refers to the
+// codeword being decided even when the next codeword has another mode); cw_iters_o (with cw_done_o) is the
+// iteration of the final decision.
 // Configuration iter_max_i (1..63, 0 is taken as 1) and et_mode_i (0 none, 1 ET-A, 2 ET-B) are sampled at
 // each codeword's first read.
 // Reset: rst_n clears every FSM, counter, credit, scoreboard and valid bit; the field registers of the
@@ -74,7 +81,8 @@ module dec_ctrl
   localparam int LLR_AW  = $clog2(2 * NB * D),
   localparam int APP_AW  = (NB * D > 1) ? $clog2(NB * D) : 1,
   localparam int R_AW    = (E * D > 1) ? $clog2(E * D) : 1,
-  localparam int QAW     = (QD > 1) ? $clog2(QD) : 1
+  localparam int QAW     = (QD > 1) ? $clog2(QD) : 1,
+  localparam int LD_O    = (D > 1) ? $clog2(D) : 1
 ) (
   input  logic                  clk,
   input  logic                  rst_n,
@@ -130,7 +138,11 @@ module dec_ctrl
   output logic [OTH*LZ-1:0]     et_osh_o,
   output logic                  et_iter_end_o,  // last write of an iteration
   output logic                  et_cw_clr_o,    // first write of a codeword (S <- 0 before this update)
-  output logic                  et_unit_it_o,   // iteration LSB of the unit whose CNU result is in F
+  output logic [LD_O-1:0]       et_set_o,       // check set g of the write (0 if P = Z)
+  output logic                  et_w_it_o,      // iteration tag of the write (ET-B bank)
+  output logic                  et_unit_it_o,   // iteration tag of the unit whose CNU result enters F (t+A+1)
+  output logic                  et_par_first_o, // that unit is the first unit (layer 0, set 0) of its iteration
+  output logic [1:0]            et_mode_o,      // ET mode of the codeword of the oldest pending decision
   input  logic                  et_dec_i,       // ET decision (one per et_iter_end_o, in order)
   input  logic                  et_stop_i,
   // unload shift (dec_rom pass-through for out_pack, LATENCY 1)
@@ -140,6 +152,7 @@ module dec_ctrl
   output logic                  cw_start_o,     // first read of a codeword (cycle t)
   output logic                  cw_done_o,      // cycle after the final decision of a codeword
   output logic                  cw_half_o,      // half (codeword parity) of the codeword done
+  output logic [ITER_W-1:0]     cw_iters_o,     // iterations used by the codeword done (with cw_done_o)
   output logic                  busy_o,         // a codeword started and not done
   output logic                  in_wait_o,      // a codeword could start but no LLR half is loaded
   output logic                  hd_wait_o       // a codeword's first write waits for a free hard half
@@ -230,7 +243,9 @@ module dec_ctrl
     logic [LD-1:0]     g;
     logic [QAW-1:0]    qbase;     // Q slot of read slot 0
     logic              et;        // ET mode on for the codeword
+    logic [1:0]        mode;      // ET mode of the codeword (et_unit mode_i at its decisions)
     logic              itmax;     // it is the codeword's last allowed iteration
+    logic              tag;       // iteration tag (toggles with every iteration the reads start)
   } unit_t;
   logic                 f_valid_q;
   unit_t                f_q;
@@ -249,6 +264,8 @@ module dec_ctrl
   logic                 rd_cw_q;
   logic [ITER_W-1:0]    rd_it_q, rd_itmax_q;
   logic                 rd_et_q;
+  logic [1:0]           rd_mode_q;
+  logic                 rd_tag_q;                 // tag of the iteration at the read pointer
   logic [LW-1:0]        rd_r_q;
   logic [LD-1:0]        rd_g_q;
   logic [IDX_W-1:0]     rd_j_q;
@@ -263,6 +280,7 @@ module dec_ctrl
   logic [APP_AW-1:0]    rd_ai;
   logic [ITER_W-1:0]    itmax_now;
   logic                 et_now;
+  logic [1:0]           mode_now;
 
   assign src_llr   = (rd_it_q == ITER_W'(1)) && rom_fst;
   assign rd_word   = word_of(rom_shf, rd_g_q);
@@ -274,6 +292,7 @@ module dec_ctrl
   // configuration of the codeword being read (latched at its first read)
   assign itmax_now = rd_new_q ? ((iter_max_i == '0) ? ITER_W'(1) : iter_max_i) : rd_itmax_q;
   assign et_now    = rd_new_q ? (et_mode_i != 2'd0) : rd_et_q;
+  assign mode_now  = rd_new_q ? et_mode_i : rd_mode_q;
 
   assign ok_new = !rd_new_q || (run_i && llr_av_q != 2'd0);
   assign ok_sb  = src_llr || (sb_q[rd_ai] == 2'd0);
@@ -348,6 +367,8 @@ module dec_ctrl
       rd_e_q     <= '0;
       rd_itmax_q <= ITER_W'(1);
       rd_et_q    <= 1'b0;
+      rd_mode_q  <= 2'd0;
+      rd_tag_q   <= 1'b0;
       qptr_q     <= '0;
       qbase_q    <= '0;
     end else begin
@@ -358,10 +379,14 @@ module dec_ctrl
       rd_g_q   <= nx_g;
       rd_j_q   <= nx_j;
       rd_e_q   <= nx_e;
+      // the tag changes whenever the pointer moves to a new iteration (next iteration, next codeword at the
+      // limit, or next codeword after a 'stop'), so two iterations in flight never share it (et_unit rule 1)
+      if (abort || (rd_go && it_end)) rd_tag_q <= ~rd_tag_q;
       if (rd_go) begin
         qptr_q     <= (32'(qptr_q) == QD - 1) ? '0 : qptr_q + 1'b1;
         rd_itmax_q <= itmax_now;
         rd_et_q    <= et_now;
+        rd_mode_q  <= mode_now;
         if (rd_j_q == '0) qbase_q <= qptr_q;
       end
     end
@@ -390,7 +415,8 @@ module dec_ctrl
   logic              rp_mask [1:A];
   logic [IDX_W-1:0]  rp_slot [1:A];
   logic [QAW-1:0]    rp_q    [1:A];
-  logic              rp_it0  [1:A];
+  logic              rp_tag  [1:A];
+  logic              rp_uf   [1:A];
   logic              rp_rel1;                     // llr_rel_o register
   always_ff @(posedge clk or negedge rst_n)
     if (!rst_n) begin
@@ -410,7 +436,8 @@ module dec_ctrl
       rp_mask[1]  <= (rd_it_q == ITER_W'(1));
       rp_slot[1]  <= rd_j_q;
       rp_q[1]     <= qptr_q;
-      rp_it0[1]   <= rd_it_q[0];
+      rp_tag[1]   <= rd_tag_q;
+      rp_uf[1]    <= (rd_r_q == '0) && (rd_g_q == '0);
     end
     for (int k = 2; k <= A; k++)
       if (rp_v[k-1]) begin
@@ -421,7 +448,8 @@ module dec_ctrl
         rp_mask[k]  <= rp_mask[k-1];
         rp_slot[k]  <= rp_slot[k-1];
         rp_q[k]     <= rp_q[k-1];
-        rp_it0[k]   <= rp_it0[k-1];
+        rp_tag[k]   <= rp_tag[k-1];
+        rp_uf[k]    <= rp_uf[k-1];
       end
   end
   assign llr_rel_o   = rp_rel1;
@@ -435,10 +463,16 @@ module dec_ctrl
   assign q_we_o      = rp_v[A];
   assign q_waddr_o   = rp_q[A];
 
-  // iteration LSB of the unit whose CNU result enters F (t + A + 1 after its last read)
+  // tag and 'first unit of the iteration' of the unit whose CNU result enters F (t + A + 1 after its last
+  // read, aligned with the CNU res_valid of that unit; held until the next unit's)
   always_ff @(posedge clk or negedge rst_n)
-    if (!rst_n)                          et_unit_it_o <= 1'b0;
-    else if (rp_v[A] && rp_last[A])      et_unit_it_o <= rp_it0[A];
+    if (!rst_n) begin
+      et_unit_it_o   <= 1'b0;
+      et_par_first_o <= 1'b0;
+    end else if (rp_v[A] && rp_last[A]) begin
+      et_unit_it_o   <= rp_tag[A];
+      et_par_first_o <= rp_uf[A];
+    end
 
   // F record (R4): set by the last read of a unit, taken by the plan side
   logic plan_start;                                // the plan side takes the F unit this cycle
@@ -464,6 +498,8 @@ module dec_ctrl
       f_q.g     <= rd_g_q;
       f_q.qbase <= (rd_j_q == '0) ? qptr_q : qbase_q;
       f_q.et    <= et_now;
+      f_q.mode  <= mode_now;
+      f_q.tag   <= rd_tag_q;
       f_q.itmax <= (rd_it_q >= itmax_now);
     end
 
@@ -576,6 +612,7 @@ module dec_ctrl
   typedef struct packed {
     logic              cw;
     logic [ITER_W-1:0] it;
+    logic              tag;
     logic [LW-1:0]     r;
     logic [LD-1:0]     g;
     logic [CW-1:0]     col;
@@ -601,6 +638,7 @@ module dec_ctrl
   always_comb begin
     op_new.cw      = op_u.cw;
     op_new.it      = op_u.it;
+    op_new.tag     = op_u.tag;
     op_new.r       = op_u.r;
     op_new.g       = op_u.g;
     op_new.col     = rom_wcol;
@@ -661,6 +699,8 @@ module dec_ctrl
   assign et_osh_o      = w.osh;
   assign et_iter_end_o = wr && w.itlast;
   assign et_cw_clr_o   = wr && w.cwfirst;
+  assign et_set_o      = LD_O'(w.g);
+  assign et_w_it_o     = w.tag;
 
   // hard RAM credit: claimed by a codeword's first write, returned by hd_free_i
   always_ff @(posedge clk or negedge rst_n)
@@ -668,16 +708,19 @@ module dec_ctrl
     else        hd_av_q <= hd_av_q + (hd_free_i ? 2'd1 : 2'd0) - ((wr && w.cwfirst) ? 2'd1 : 2'd0);
 
   // ================================================================================================
-  // ET decisions: one entry per planned iteration end {last allowed iteration, ET on, codeword}
+  // ET decisions: one entry per planned iteration end {iteration, mode, last allowed iteration, ET on, codeword}
   // ================================================================================================
-  logic [2:0] dq_q [2];
-  logic       dpush;
+  localparam int DQW = ITER_W + 5;
+  logic [DQW-1:0] dq_q [2], dq_new;
+  logic           dpush;
   assign dpush    = plan && op_itlast;
+  assign dq_new   = {op_u.it, op_u.mode, op_u.itmax, op_u.et, op_u.cw};
   assign dec_pop  = et_dec_i;
   assign dec_last = dq_q[0][2];
   assign dec_et   = dq_q[0][1];
   assign dec_cw   = dq_q[0][0];
   assign abort    = dec_pop && !dec_last && dec_et && et_stop_i;
+  assign et_mode_o = dq_q[0][4:3];
   always_ff @(posedge clk or negedge rst_n)
     if (!rst_n) begin
       dec_cnt_q <= 2'd0;
@@ -686,10 +729,10 @@ module dec_ctrl
     end else begin
       dec_cnt_q <= dec_cnt_q + (dpush ? 2'd1 : 2'd0) - (dec_pop ? 2'd1 : 2'd0);
       case ({dpush, dec_pop})
-        2'b10: dq_q[dec_cnt_q[0]] <= {op_u.itmax, op_u.et, op_u.cw};
+        2'b10: dq_q[dec_cnt_q[0]] <= dq_new;
         2'b01: dq_q[0] <= dq_q[1];
-        2'b11: if (dec_cnt_q == 2'd1) dq_q[0] <= {op_u.itmax, op_u.et, op_u.cw};
-               else begin dq_q[0] <= dq_q[1]; dq_q[1] <= {op_u.itmax, op_u.et, op_u.cw}; end
+        2'b11: if (dec_cnt_q == 2'd1) dq_q[0] <= dq_new;
+               else begin dq_q[0] <= dq_q[1]; dq_q[1] <= dq_new; end
         default: ;
       endcase
     end
@@ -697,18 +740,24 @@ module dec_ctrl
   // codeword done (registered), in-flight count
   logic [1:0] ncw_q;
   logic       done_q, half_q;
+  logic [ITER_W-1:0] iters_q;
   always_ff @(posedge clk or negedge rst_n)
     if (!rst_n) begin
-      done_q <= 1'b0;
-      half_q <= 1'b0;
-      ncw_q  <= 2'd0;
+      done_q  <= 1'b0;
+      half_q  <= 1'b0;
+      iters_q <= '0;
+      ncw_q   <= 2'd0;
     end else begin
       done_q <= dec_pop && (dec_last || (dec_et && et_stop_i));
-      if (dec_pop) half_q <= dec_cw;
+      if (dec_pop) begin
+        half_q  <= dec_cw;
+        iters_q <= dq_q[0][DQW-1 -: ITER_W];
+      end
       ncw_q  <= ncw_q + (cw_start_o ? 2'd1 : 2'd0) - (done_q ? 2'd1 : 2'd0);
     end
-  assign cw_done_o = done_q;
-  assign cw_half_o = half_q;
+  assign cw_done_o  = done_q;
+  assign cw_half_o  = half_q;
+  assign cw_iters_o = iters_q;
   assign busy_o    = (ncw_q != 2'd0);
 
   // ================================================================================================
