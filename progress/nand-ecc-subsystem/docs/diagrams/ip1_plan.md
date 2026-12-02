@@ -1,5 +1,7 @@
 # IP1 `ldpc_dec` 구조 (계획): nand-ecc-subsystem
 
+> 구현 후 그림은 `ip1_core.md`(L2 `ldpc_dec_core`, 2026-12-02). 이 문서는 구현 전 "계획" 그림이다.
+
 **이 문서의 모든 그림은 "계획"이다. RTL은 아직 없다(2026-11-30, N4 시작 전).** 근거는 `docs/spec/ip1_arch.md`(2026-11-30, 13절 결정 반영), `docs/spec/hierarchy.md`, `docs/spec/ip1sched.txt`, `docs/spec/ip1calc.txt`이고, 이 그림들은 그 문서의 구조를 옮긴 것이지 구현 결과가 아니다. 신호 이름, 비트폭, latency는 `hierarchy.md`와 일치시켰고 확인하지 않은 구조는 그리지 않았다. 각 모듈이 G4(golden 대비 mismatch 0)를 통과하면 실제 RTL에 맞춰 이 문서를 갱신한다(`visual-docs.md`).
 
 - 표기: [계산] `ip1calc.py`의 출력(`ip1calc.txt`) 또는 식으로 구한 값(합성, 시뮬레이션이 아님). [계획] 구현 전에 정한 목표값. [추정] 가정이 든 값. 이 문서에 측정값은 없다.

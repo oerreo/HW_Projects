@@ -75,7 +75,7 @@
 - 미확인: 합성(LUT, 타이밍), 기본 외 parameter 조합의 lint, VNU의 실제 (a, R_old) 쌍 구성(N4-3 trace 재생에서 확인).
 - 다음: N4-3 이후(lane 배열, 메모리, 스케줄러, syndrome, core).
 
-## 2026-12-02: N4-3, N4-4, N4-5 lane 배열, 스케줄 ROM과 컨트롤러, 조기 종료 유닛  [notion: pending]
+## 2026-12-02: N4-3, N4-4, N4-5 lane 배열, 스케줄 ROM과 컨트롤러, 조기 종료 유닛  [notion: synced]
 - 한 일(hw-worker 2개 병행): `rtl/l1/cnu_array.sv`, `vnu_array.sv`, `et_unit.sv`(N4-3, N4-5), `rtl/l0/dec_rom.sv`, `rtl/l1/dec_ctrl.sv`(N4-4)와 전용 TB, cfg. `hierarchy.md` 보충(leaf 4건, 세 모듈의 행), `ip1_arch.md` 6.4.1(et_unit 구현, P < Z syndrome 배치), 6.7(dec_ctrl 구현 규칙).
 - 결과 [측정, 수퍼바이저 재실행 2026-12-02]: `make test` rc 0(xcheck PASS, 벡터 25개 checksum 일치). `./sim/run.sh all` 272 run, fails 0(wall 1,010 s). lint files 18, tops 14, 경고 0, 오류 0. 회귀 뒤 임시 디렉토리 파일 0개.
 - agent 보고(dec_ctrl): stall 없을 때 스케줄 모델과 cycle 단위 일치(m128 16 시나리오, 읽기 89,851 / 쓰기 88,179, mismatch 0). iteration당 276(ET 켬), 273(끔), P 64에서 549, P 32에서 1,095. random stall에서 hazard 0, 포트 충돌 0, Q ring overflow 0. mutation 21개 중 19개 검출(2개는 m128에서 미검출, t8에서 검출).
@@ -88,7 +88,7 @@
 - 미확인: 합성 수치 전부, `dec_ctrl`과 `et_unit`의 규약 일치(N4-6), 기본 외 parameter 조합의 lint.
 - 다음: N4-6(`ldpc_dec_core`).
 
-## 2026-12-02: N4-6 decoder core 통합 (`ldpc_dec_core` G4)  [notion: pending]
+## 2026-12-02: N4-6 decoder core 통합 (`ldpc_dec_core` G4)  [notion: synced]
 - 한 일(hw-worker): `rtl/l2/ldpc_dec_core.sv`(하위 모듈 배선, 메모리 5개, 결과 레코드), `tb/ldpc_dec_core`, cfg 3개. `dec_ctrl`에 et_unit 연결용 출력 추가(`et_set_o`, `et_w_it_o`, `et_par_first_o`, `et_mode_o`, `cw_iters_o`), `et_unit_it_o`를 iteration LSB에서 전역 tag로 변경. `et_unit`은 수정 없음.
 - 결과 [측정, 수퍼바이저 재실행]: `make test` rc 0. `./sim/run.sh all` 346 run, fails 0(wall 1,203 s). core run 74개 모두 PASS. lint files 19, tops 15, 경고 0.
 - agent 보고 [측정, 시뮬레이션]: golden 비교 mismatch 0. m128 489 codeword(lane 값 비교 6.68억), s32 2,522(9.12억), t8 8,409(단일 오류 96, 이중 오류 4,560 전수 포함). P 128/64/32, ET-A/ET-B/정지 없음, ITER_MAX 1 포함, ET_LAT 3/5/6/8, QD 48/40/35/10/9, random 지연. mutation 18개 모두 검출.
