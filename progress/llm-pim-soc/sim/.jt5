@@ -1,5 +1,5 @@
 umask 077
-export TMPDIR=/tmp/.rt-$(id -u)/t; mkdir -p "$TMPDIR"
+export TMPDIR=$HOME/claude-trace/research/rt/t; mkdir -p "$TMPDIR"
 export T=pim_top
 export ONLY="q_err|cd4"
 ./sim/run.sh > sim/.out5 2>&1

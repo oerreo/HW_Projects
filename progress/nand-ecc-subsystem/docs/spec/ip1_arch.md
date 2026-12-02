@@ -131,7 +131,7 @@
 ### 5.3 lane 수 P < Z (Z의 약수, D = Z / P)
 - check 집합 g(g = 0..D−1)를 `{i : i ≡ g (mod D)}`(lane u ↔ check `g + D·u`)로 잡고 APP 열을 D개 word로 strided 저장(word b = 변수 `t ≡ b (mod D)`, lane = `t div D`)하면, check 집합 g의 열 c 입력은 word `(g + s) mod D` 하나를 P lane 회전(`floor((g + s)/D)` mod P)한 것이다 [계산: 식 유도, 3.4절 모델로 확인]. 한 layer 안의 check 집합들은 변수를 공유하지 않으므로 순서를 바꿔도 golden과 같다.
 - 상대 shift는 P < Z에서 같은 layer의 다른 check 집합이 아직 읽지 않은 word를 덮어쓴다(WAR). 그래서 P < Z는 자연 순서 저장 + 읽기 회전 + 쓰기 역회전(P lane)으로 한다(모델의 `abs`).
-- 결과 [계산, `ip1calc.txt` [2]]: iteration당 549(P 64), 1,095(P 32) cycle, hazard 0. BRAM36 39(P 64), 28(P 32). LUT 15.7k~19.4k(P 64), 10.9k~13.6k(P 32) [추정]. syndrome 단(ET-A)은 Z 폭 그대로 두는 추정이라 P < Z에서는 세부 설계가 더 필요하다(미설계).
+- 결과 [계산, `ip1calc.txt` [2]]: iteration당 549(P 64), 1,095(P 32) cycle, hazard 0. BRAM36 39(P 64), 28(P 32). LUT 15.7k~19.4k(P 64), 10.9k~13.6k(P 32) [추정]. syndrome 단(ET-A)의 P < Z 구조는 6.4.1(N4-5): S는 Z 폭 그대로, 쓰기 경로와 회전기는 P 폭.
 
 ## 6. 스케줄
 
@@ -202,6 +202,15 @@
 - 불만족 check 수(`nunsat`, golden `code_syndrome`의 반환값): 판정 시점의 S를 snapshot하고 128 bit씩 8 cycle popcount [계획].
 - hard 변화 수(`hchg`, golden `hard_changes`): 쓰기마다 popcount(δ)(128 bit, 파이프라인) 누산.
 
+#### 6.4.1 `et_unit` 구현 (N4-5, 2026-12-01)
+포트와 규약은 `hierarchy.md` 3.3의 `et_unit` 행. RTL `rtl/l1/et_unit.sv`, TB `tb/et_unit`.
+- 파이프라인(t = iteration의 마지막 쓰기, `iter_end_i`): t에 `ds = w_first ? h : h ^ ha`를 다른 layer 최대 OTH개로 회전(`cyc_shift` N = P, W 1, PIPE 1 x OTH)하고 `dc = h ^ ha`의 popcount(`popcnt` N = P, PIPE 1). t+1 끝에 S, hchg, chg(iteration 안의 hard 변화) 갱신. t+2에 S가 그 iteration의 최종 값: 행별 OR(Z bit), S snapshot, hchg snapshot, chg와 ET-B bank를 레지스터에 잡는다. t+3에 판정(행 OR MB개의 NOR, 내부 지연 3). 출력은 ET_LAT − 3개 레지스터를 더 지나 `dec_valid_o` = t + ET_LAT. nunsat는 t+3부터 snapshot의 행(Z bit)을 cycle마다 하나씩 `popcnt`(N = Z, PIPE 1)에 넣어 누산하고 t + MB + 4에 `nunsat_valid_o`(ET_LAT 3이면 판정 + MB + 1, m128에서 판정 + 9: 계획값과 같다).
+- 다음 iteration의 쓰기가 iter_end 쓰기 바로 다음 cycle에 와도 판정, snapshot, hchg_o는 iter_end 쓰기까지만 반영한다(t+1의 쓰기는 t+3에 S에 들어감). 따라서 R5(쓰기를 판정까지 막음)는 APP/hard RAM을 위한 규칙이고 `et_unit`에는 필요 없다.
+- ET-B bank: tag(1 bit)로 고르는 두 벌. iteration의 첫 unit(`par_first_i`)이 bank를 덮어쓰고 이후 unit은 OR. 지우는 시점이 따로 없어서 버린 추측 iteration의 par가 남아도 다음 사용에서 덮인다. 상한에 걸린 codeword(R6)는 다음 codeword의 iteration 1 읽기가 판정 전에 시작하므로 tag를 codeword마다 0부터 세면 같은 bank를 쓸 수 있다. 그래서 tag는 iteration을 시작할 때마다 바뀌는 전역 bit로 한다(규약 (1)).
+- ok 판정(dec_ctrl, N4-4/N4-6 참고): golden `dfix_decode`는 ET-A에서 상한 iteration의 판정도 syndrome으로 하므로 ok = `synd_zero_o`, ET-B에서는 정지(etb 조건)일 때만 ok = 1이고 상한에서 etb 조건이 아니면 S = 0이어도 ok = 0, 정지 없음에서는 마지막 S = 0. 즉 ok = (mode = ET_NONE) ? `synd_zero_o` : `stop_o`(마지막 판정). 6.5의 "상한에 걸리면 ok는 S = 0 여부"는 ET-B에는 맞지 않는다 [확인: `model/src/dec_fix.c`의 종료 조건, N4-5 TB의 golden 정지 iteration 검사].
+- **P < Z의 S 배치(설계, 구현)**: S는 Z 폭 그대로(MB x Z bit) 두고 쓰기 경로와 회전기만 P 폭이다. check set g(lane u ↔ check g + D·u, 5.3)에 맞춰 S를 MB·D개 word x P bit로 저장한다: word (r, g)의 bit u = S(r, g + D·u)(행 r은 연속한 Z bit). layer r, 열 c, check set g의 쓰기에서 lane u는 변수 (g + D·u + s(r, c)) mod Z이고, 열 c를 가진 다른 layer r2의 check는 i' = (변수 − s(r2, c)) mod Z = x + D·u (mod Z), x = (g − osh) mod Z, osh = (s(r2, c) − s(r, c)) mod Z(ROM `WR_OSH` 그대로) [계산: 식 유도, TB의 SHIFT 표 기반 참조 모델과 golden syndrome으로 확인]. 그래서 대상은 word (r2, x mod D)이고 lane은 k = x div D만큼 돈다: 대상 lane u' = 원 lane (u' − k) mod P, 즉 `cyc_shift`의 sh = (−k) mod P. P = Z(D = 1)이면 x = −osh, sh = osh로 위의 P = Z 구조와 같다. 자기 layer 행은 회전 없이 word (r, g). ROM은 P와 무관하고(쓰기 엔트리 그대로), x, k는 `w_set_i` − osh의 LZ bit 뺄셈과 bit 선택뿐이다. 판정은 iteration의 마지막 check set 쓰기 뒤, nunsat는 P와 무관하게 행(Z bit) 단위 MB cycle.
+- 구조 기준 자원 [계산, 합성 수치 아님]: S FF MB·Z, snapshot MB·Z(m128 각 1,024), 회전기 mux2 OTH·P·log2 P(P 128: 2,688, P 64: 1,152, P 32: 480), S 갱신은 bit마다 (1 + OTH)개 후보의 선택 + XOR(MB·Z bit), popcount N = P와 N = Z 하나씩, 행 OR MB개.
+
 ### 6.5 iteration 상한, codeword 경계, cycle 식 [계산, `ip1calc.txt` [1]]
 | N | ET로 N에 정지: 주기 / 지연 | 상한 N에 정지: 주기 / 지연 |
 |---|---|---|
@@ -213,10 +222,20 @@
 | 20 | 5,560 / 5,560 | 5,520 / 5,560 |
 - 주기 = 한 codeword의 첫 읽기부터 다음 codeword의 첫 읽기까지(입력이 준비돼 있을 때). 지연 = 첫 읽기부터 판정(ok)까지.
 - 닫힌 식: **ET 정지 276 N + 40**, **상한 정지 276 N**, 지연 276 N + 40. 40 = L 6 + 마지막 layer의 쓰기 34 + ET_LAT 3 − 3(마지막 iteration에는 판정 대기가 없음) [계산: 모델 값에서 확인한 분해]. 상한 정지는 다음 codeword 읽기가 마지막 layer의 쓰기와 겹치므로 꼬리가 없다.
-- 상한(`ITER_MAX`, 1..63)은 call마다 레지스터로 준다. 상한에 걸리면 ok는 S = 0 여부다(golden 4.5).
+- 상한(`ITER_MAX`, 1..63)은 call마다 레지스터로 준다. 상한에 걸렸을 때의 ok는 mode에 따라 다르다: ET-A와 정지 없음은 S = 0 여부, ET-B는 마지막 iteration의 etb 조건(S = 0이어도 etb 조건이 아니면 ok = 0). 즉 ok = (mode = ET_NONE) ? `synd_zero_o` : 마지막 판정의 `stop_o`(6.4.1, golden `dec_fix.c`의 종료 조건으로 확인, 2026-12-02 수정).
 
 ### 6.6 출력 순서
 codeword는 입력 순서대로 끝난다(decoder core 하나, 순차). codeword k의 hard는 `OUT_ADDR + k·1152`, 상태는 `STAT_ADDR + 8k`에 쓴다(8.3).
+
+### 6.7 RTL 구현 규칙 (N4-4, `rtl/l1/dec_ctrl.sv`)
+6.2의 규칙을 미리 계산한 표 없이 지역 상태로 구현했다. 모델(`model/tools/ldsched.py` `Sim`)은 unit의 쓰기 cycle을 그 unit의 마지막 읽기 때 미리 정하지만 RTL은 그 시점을 미리 알 수 없으므로, 모델과 cycle이 같아지도록 아래처럼 바꿔 적용했다. stall이 없을 때 사건 목록과 cycle 단위로 같음은 TB로 확인한다(`hierarchy.md` 4절).
+- **R1**: 열(word)마다 pending bit가 아니라 2 bit 계수(읽기 +1, 쓰기 −1, 0일 때만 APP 읽기). 상한 정지 뒤 다음 codeword의 첫 layer는 LLR buffer에서 읽어 기다리지 않으므로, 앞 codeword의 마지막 쓰기와 새 codeword의 첫 쓰기가 같은 열에 동시에 걸릴 수 있다. bit 하나면 앞 쓰기가 새 pending을 지운다. 모델의 "가장 최근 생산자의 쓰기 뒤" 규칙과 계수 0 조건은 같다(쓰기는 순서대로).
+- **R3 (plan 단)**: 모델은 Q slot을 이전 점유자의 phase 2 읽기 A cycle 전부터 다시 쓰게 허용하고(같은 cycle의 Q 쓰기와 읽기는 read-first), 이 여유가 m128 정상 상태에서도 실제로 쓰인다(여유를 0~2 cycle로 줄인 변형은 사건이 달라짐 [계산, 모델 변형 비교]). 그래서 쓰기마다 Q 읽기 A cycle 전의 plan cycle을 두고, slot은 plan 때 해제한다(같은 cycle의 읽기는 우회 경로로 그 slot을 쓸 수 있다). 쓰기 경로는 plan → A단 → Q 읽기(w − B) → VNU(w − 1) → 쓰기(w)의 고정 파이프라인이다.
+- **R4**: unit의 마지막 읽기는 앞 unit의 P2 load(`vnu_load_o`)가 이미 일어난 뒤에만. 모델의 경계보다 보수적이지만 모든 시나리오에서 묶이지 않는다 [계산, 모델 변형 비교]. 모델의 R4 경계(`ws_prev − B − A − 1`)는 F가 덮인 다음 cycle의 P2 load를 허용하는 1 cycle 오차가 있었다(`cnu_lane` LAT_RES 2 기준). 결과가 바뀌지 않음을 확인하고 `ws_prev − B − A`로 고쳤다(N4-4).
+- **R5 (예측 plan과 취소)**: 판정을 받은 뒤 plan하면 첫 쓰기가 판정 + L이 되어 iteration당 5 cycle이 늘어난다. 그래서 gate가 걸린 unit(ET 켬의 iteration ≥ 2 첫 unit, 둘째 이후 codeword의 첫 unit)은 앞 iteration 마지막 쓰기의 plan cycle에서 ET_LAT + 1 cycle 뒤부터 예측으로 plan한다(첫 쓰기 = 마지막 쓰기 + ET_LAT + 1 = 판정 + 1). 첫 쓰기 cycle에 판정이 아직 없으면(et_unit 지연) 그 unit의 쓰기를 모두 취소하고(쓰기 없음, P2는 그 unit을 유지) 판정 뒤 다시 plan한다(P2 재적재 없음). 판정 전에 plan한 쓰기의 Q slot 해제는 판정이 올 때까지 미룬다(취소되면 slot은 살아 있어야 하므로). 판정 대기 중에는 다음 unit을 plan하지 않는다. 판정 전 해제를 미루는 이 변형은 Q ring 64(m128, s32, t8), 48, 40(m128)에서 모델 사건을 바꾸지 않는다(TB로 cycle 단위 확인). Q ring을 더 줄이면(t8, QD 10) 이 미룸이 R3를 묶어 일부 읽기가 모델보다 몇 cycle 늦는다(codeword 시작과 판정 cycle은 같음). 미루지 않으면 판정이 늦을 때 취소된 쓰기의 Q entry가 덮인다(TB의 mutation으로 확인). 그래서 RTL은 미룸을 유지하고, 모델은 판정이 제때 온다는 가정의 스케줄로 둔다.
+- **중단('stop')**: 판정 cycle d의 추측 읽기는 그대로 나가고 d + 1부터 다음 codeword를 읽는다(모델과 같음). 중단 때 scoreboard 계수, Q slot 상태, F/P2 상태, plan과 쓰기 파이프라인을 비운다. 이미 나간 추측 읽기의 phase 1(CNU, Q 쓰기)은 흘려보내고 결과는 쓰지 않는다. 그 사이 예측 plan된 phase 2 앞부분(Q 읽기, P2 load)이 판정 전에 나올 수 있으나 쓰기는 없다.
+- ET 판정은 iteration 끝(`et_iter_end_o`)마다 하나씩 순서대로 온다고 가정한다(ET 끔이어도 et_unit이 S 판정을 낸다). 미판정 수(plan 기준)가 0이어야 gate가 열린다. 설정(`iter_max_i`, `et_mode_i`)은 codeword의 첫 읽기에서 표본한다.
+- 경계: `P`가 Z의 약수가 아니거나 2의 거듭제곱이 아님, `QD`가 DC_MAX보다 작음(2의 거듭제곱일 필요 없음), `SH_PIPE` 1..2 밖, `ET_LAT` 1..14 밖, MB·D < 3, 열 3개 미만인 layer는 elaboration 실패.
 
 ## 7. golden과의 bit-exact 대응
 

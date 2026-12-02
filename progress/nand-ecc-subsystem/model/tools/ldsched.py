@@ -86,7 +86,10 @@ class Sim:
          unit order.
       R3 Q ring of QD entries: a read waits if its Q slot is still live.
       R4 one CNU accumulator set, one result register F, one phase-2 register P2: the last read of a
-         unit waits until the previous unit has moved F to P2.
+         unit waits until the previous unit has moved F to P2. F takes the new result at the clock edge
+         that ends cycle r_end + A (visible from r_end + A + 1, cnu_lane LAT_RES 2), so the previous unit's
+         P2 load (cycle ws_prev - B) must be at or before r_end + A. (N4-4: the bound was one cycle
+         looser, r_end + A + 1; it never binds in any schedule here, the outputs are unchanged.)
       R5 ET on: the first write of iteration i + 1 waits for the ET decision of iteration i
          (ET_LAT cycles after its last write). Reads of iteration i + 1 start speculatively; if the
          decision is 'stop' they are dropped and the next codeword starts reading. The first write of
@@ -146,7 +149,7 @@ class Sim:
                 slot = qptr % self.qd
                 need = max(need, qrd.get(slot, -10 ** 9) - A)                   # R3
                 if j == len(reads) - 1:
-                    need = max(need, ws_prev - B - A - 1)                       # R4
+                    need = max(need, ws_prev - B - A)                           # R4
                 if limit is not None and need > limit:
                     return None
                 t = need

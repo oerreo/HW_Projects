@@ -130,3 +130,5 @@ W <t> <cw> <it> <layer> <g> <col> <word> <rpos> <qslot>         쓰기(APP, R, h
 ```
 - t = 첫 읽기 주소 cycle을 0으로 한 cycle 번호, it는 1부터. ET 정지 codeword 뒤의 추측 읽기(it = N + 1, 쓰기 없음)도 R 줄로 남는다(판정 뒤 버려짐).
 - 같은 t 안에서는 R이 W보다 먼저(read-first RAM). 각 시나리오의 줄 수와 hazard/port는 `make test` 출력(`romgen: events ...`).
+- N4-4(`dec_ctrl` TB, `sim/tests/dec_ctrl_*.cfg`): `cfg/rom.cfg`에 시나리오 16개를 추가했다(닫힌 식용 정상 상태 12 iteration ET 켬/끔, 같은 codeword 8개 `1e`/`4e`/`1m`/`4m`, P 64/32 정상 상태와 혼합, L 7(SH_PIPE 2), ET_LAT 5, s32 `2e` x 8과 P 16, t8 ET 끔과 P 4), 이어서 Q ring 48, 40(m128) 2개. 사건 목록 형식은 그대로다.
+- N4-4: `ldsched.Sim`의 R4 경계를 `ws_prev − B − A − 1`에서 `ws_prev − B − A`로 고쳤다(F가 덮인 다음 cycle의 P2 load를 허용하던 1 cycle 오차, `cnu_lane` LAT_RES 2 기준). 어느 시나리오에서도 묶이지 않아 `schedchk.py` 대조와 사건 목록은 바뀌지 않는다.

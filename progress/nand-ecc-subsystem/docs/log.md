@@ -59,14 +59,14 @@
 - 운영(2026-11-30): 루트 볼륨(`/tmp`)이 가득 차 명령 실행이 막혔음. 이 워크스페이스의 `/tmp` 사용은 약 2 MB였고 원인은 다른 작업 디렉토리의 세션 임시 파일(합 90 GB 이상)로 보임. 사용자 지시로 툴 임시 디렉토리를 `~/claude-trace/research/rt/t`로 옮기고(`scripts/env.sh`), 하루 지난 임시 파일을 자동 삭제하게 함.
 - 다음: N4-0(golden 추가 API G1~G9, 시뮬레이션 환경, 재사용 leaf 이식).
 
-## 2026-12-01: N4-0 golden 추가 API, 시뮬레이션 환경, 재사용 leaf  [notion: pending]
+## 2026-12-01: N4-0 golden 추가 API, 시뮬레이션 환경, 재사용 leaf  [notion: synced]
 - 한 일(hw-worker): golden API G1~G9(`model/src/gapi.c` 추가, `tests/tn4.c`, 순서 독립성 시험 `tests/perm.c`), 스케줄 기준 모델과 ROM 생성기(`model/tools/ldsched.py`, `romgen.py`, `schedchk.py`), 생성물 `rtl/gen/ldpc_code_pkg_{m128,s32,t8}.sv`와 ROM text, `rtl/pkg/ldpc_pkg.sv`, DPI shim `tb/dpi/`, `sim/run.sh`와 cfg, llm-pim-soc에서 복사한 leaf 5종(`sync_fifo`, `ram_sdp`, `axi_rd_eng`, `axi_wr_eng`, `axil_slave`)과 TB, 공용 TB 부품.
 - 결과 [측정, 수퍼바이저 재실행]: `make test` rc 0(기존 50 + 9 항목, 새 API 12항목, 결정성, 대조 12구성 mismatch 0, 벡터 25개 checksum, ROM 생성물 일치, 스케줄 검사). `./sim/run.sh all` 78 run, fails 0. 회귀 뒤 임시 디렉토리에 남은 파일 0개(새 임시 경로에서의 첫 Questa 실행).
 - agent 보고: lint 경고 0. 스케줄 모델 출력이 `ip1calc.txt`와 글자 단위로 일치(273 / 276 cycle, hazard 0). RTL ROM 순서의 golden은 최종 결과가 오름차순과 같고 그 순서에서 min 위치까지 재생됨. 순서 독립성 m128 1,303, s32 1,703, t8 1,703 frame mismatch 0. ROM 검사 TB는 변이 2개를 검출.
 - 참고: 축소 code t8은 스케줄에서 scoreboard stall이 생겨 m128의 닫힌 cycle 식이 적용되지 않음(45 cycle/iteration).
 - 다음: N4-1(shifter), N4-2(lane datapath leaf).
 
-## 2026-12-01: N4-1, N4-2 IP1 leaf 모듈  [notion: pending]
+## 2026-12-01: N4-1, N4-2 IP1 leaf 모듈  [notion: synced]
 - 한 일(hw-worker): `rtl/l0/cyc_shift.sv`(cyclic shifter, source 선택, PIPE 0..2), `popcnt.sv`, `cnu_lane.sv`(Q 계산과 포화, min1/min2/idx/sign 누적, 보정), `vnu_lane.sv`(R 선택과 APP 갱신, AUPD parameter)와 전용 TB, cfg. golden은 DPI-C의 kernel 함수.
 - 결과 [측정, 수퍼바이저 재실행]: `./sim/run.sh all` 147 run, fails 0(기존 78 + 69). lint files 13, tops 9, 경고 0.
 - agent 보고: shifter는 N 128에서 전 shift x one-hot/one-cold lane x 두 source 전수. CNU는 한 edge 단계 전수(65,025 unit)와 작은 형식의 2-edge unit 전수((6,5)에서 3,814,209 unit), random 10^6 unit. VNU는 (8,7) 등 4개 형식에서 입력 전수(9,418,752개), AUPD 0과 1. 고의 결함 17개 모두 검출. latency가 localparam과 일치하는지 TB에서 검사.
@@ -74,3 +74,16 @@
 - 스펙 보충 대상(문서에 없던 구현 선택): shifter PIPE 2의 중간 레지스터 위치, `popcnt`의 PIPE 범위, `cnu_lane`의 f1/f2 폭 W_M - 1, `vnu_lane`에서 load와 valid가 같은 cycle이면 이전 P2 사용. `hierarchy.md` 표에 반영할 것.
 - 미확인: 합성(LUT, 타이밍), 기본 외 parameter 조합의 lint, VNU의 실제 (a, R_old) 쌍 구성(N4-3 trace 재생에서 확인).
 - 다음: N4-3 이후(lane 배열, 메모리, 스케줄러, syndrome, core).
+
+## 2026-12-02: N4-3, N4-4, N4-5 lane 배열, 스케줄 ROM과 컨트롤러, 조기 종료 유닛  [notion: pending]
+- 한 일(hw-worker 2개 병행): `rtl/l1/cnu_array.sv`, `vnu_array.sv`, `et_unit.sv`(N4-3, N4-5), `rtl/l0/dec_rom.sv`, `rtl/l1/dec_ctrl.sv`(N4-4)와 전용 TB, cfg. `hierarchy.md` 보충(leaf 4건, 세 모듈의 행), `ip1_arch.md` 6.4.1(et_unit 구현, P < Z syndrome 배치), 6.7(dec_ctrl 구현 규칙).
+- 결과 [측정, 수퍼바이저 재실행 2026-12-02]: `make test` rc 0(xcheck PASS, 벡터 25개 checksum 일치). `./sim/run.sh all` 272 run, fails 0(wall 1,010 s). lint files 18, tops 14, 경고 0, 오류 0. 회귀 뒤 임시 디렉토리 파일 0개.
+- agent 보고(dec_ctrl): stall 없을 때 스케줄 모델과 cycle 단위 일치(m128 16 시나리오, 읽기 89,851 / 쓰기 88,179, mismatch 0). iteration당 276(ET 켬), 273(끔), P 64에서 549, P 32에서 1,095. random stall에서 hazard 0, 포트 충돌 0, Q ring overflow 0. mutation 21개 중 19개 검출(2개는 m128에서 미검출, t8에서 검출).
+- agent 보고(array, et_unit): golden trace 재생 mismatch 0(cnu/vnu lane 비교 run당 수백만~3.67억 건, 동점 규칙 사용 확인). et_unit 26 run, 판정 약 3만 회, random δ codeword 6,000개 이상, P 2~128, ET_LAT 3~8. mutation 14개 모두 검출(1개는 자극 보강 후).
+- 스펙과 다르게 구현한 곳(dec_ctrl, 근거는 `ip1_arch.md` 6.7): R1 scoreboard를 열당 2 bit 계수로, R3 Q slot 해제를 plan 단에서, R5 예측 plan과 취소(판정 전 Q slot 해제 미룸), 중단 시 상태 비움.
+- 모델과 의도적으로 다른 구성: t8의 Q ring 깊이 10에서 RTL의 읽기 일부가 모델보다 몇 cycle 늦음(슬롯 해제 미룸 때문). 그 구성의 cycle 단위 비교는 통과 집합에서 뺐고, 스펙 구성(깊이 64)은 일치.
+- 모델 수정: `model/tools/ldsched.py`의 R4 경계가 1 cycle 느슨했음(`ws_prev - B - A - 1` → `ws_prev - B - A`). 사건 파일은 재생성해도 같음(agent 보고), `make test` 통과(수퍼바이저).
+- 스펙 수정(오케스트레이터): `ip1_arch.md` 6.5의 상한 정지 ok 문장. ET-B는 상한에서 etb 조건이 아니면 S = 0이어도 ok = 0(golden `dec_fix.c`로 확인). ok = (mode = ET_NONE) ? `synd_zero_o` : 마지막 판정의 `stop_o`.
+- 통합 때 맞출 것: `et_unit`의 입력 `w_set_i`, `w_it_i`, `par_valid_i`, `par_first_i`를 `dec_ctrl`이 아직 내지 않음(두 agent가 따로 구현). N4-6에서 `dec_ctrl`에 추가하고 dec_ctrl TB를 다시 돌린다.
+- 미확인: 합성 수치 전부, `dec_ctrl`과 `et_unit`의 규약 일치(N4-6), 기본 외 parameter 조합의 lint.
+- 다음: N4-6(`ldpc_dec_core`).

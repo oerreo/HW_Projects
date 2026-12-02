@@ -346,8 +346,9 @@ run_lint() {
   while IFS= read -r f; do rt+=("${f#"$PRJ"/rtl/}"); done < <(ls "$PRJ"/rtl/l*/*.sv 2>/dev/null)
   while IFS= read -r f; do gn+=("${f#"$PRJ"/rtl/}"); done < <(ls "$PRJ"/rtl/gen/*.sv 2>/dev/null)
   vlib work >run.log 2>&1
+  # modules that import ldpc_code_pkg (dec_rom, dec_ctrl) are linted with the main code m128 (N4-4)
   { echo "-sv -lint=full -work work"; echo "+incdir+../../rtl"
-    for f in "${pk[@]}" "${rt[@]}"; do echo "../../rtl/$f"; done; } > c.f
+    for f in "${pk[@]}" gen/ldpc_code_pkg_m128.sv "${rt[@]}"; do echo "../../rtl/$f"; done; } > c.f
   vlog -f c.f >vlog.log 2>&1 || echo "** Error: vlog failed" >>vlog.log
   : > vopt.log
   for f in "${rt[@]}"; do
