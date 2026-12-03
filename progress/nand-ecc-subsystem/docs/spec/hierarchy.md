@@ -128,8 +128,8 @@ core가 쓰는 `ram_sdp` 다섯 개 (P = 128) [계산]:
 ### 3.5 L3
 | 모듈 | parameter | 포트 | 비고 |
 |---|---|---|---|
-| `ldpc_dec_csr` | `FCLK_MHZ`, `C_CHK`(2) | `axil_slave` 레지스터 인터페이스(`wr_en/addr/data`, `rd_en/addr/data`), `start_o`, latch된 descriptor(`in_addr`, `out_addr`, `stat_addr`, `ncw`, `iter_max`, `flags`, `hchg_th`), event 입력(`cw_done` + 상태, `rd_stall_ev`, `wr_stall_ev`, `rd_resp_ev`, `wr_resp_ev`, `llr_range_ev`, `call_end`), `busy_o` | 레지스터 맵 `ip1_arch.md` 8.1, 호출 규칙 8.2 |
-| `ldpc_dec_top` | `FCLK_MHZ`, `P`, `SH_PIPE`, `ADDR_W`(12), `IDW`, `MAX_BURST`(16), `OUTS`(4), `RD_FIFO`, `WR_FIFO` | `clk`, `rst_n`, `s_axi_*`(AXI4-Lite), `m_axi_*`(AXI4 master 64 bit, read/write 묶음, HP 포트 하나), `irq_o`(done_sticky 레벨) | 인스턴스, 배선, call 순서기, 종료 판정만 |
+| `ldpc_dec_csr` | `ADDR_W`(12), `FCLK_MHZ`, `C_CHK`(2, 허용 2..15), CONFIG용 `P`, `W_CH`, `W_M`, `W_A`, `NMS_NUM`, `AUPD` (N4-8 구현) | `axil_slave` 레지스터 인터페이스(`wr_en/addr/data`, `rd_en/addr/data`), `start_o`(v), `busy_o`(v + 1 .. e), `done_sticky_o`, `call_end_i`, latch된 descriptor `op_in_addr_o`, `op_out_addr_o`, `op_stat_addr_o`, `op_ncw_o[16]`, `op_iter_max_o[6]`, `op_et_o`, `op_out_en_o`, `op_stat_en_o`, `op_out_info_o`, `op_in_bytes_o`(N · NCW, shift-add, s + 2부터), event 입력(`cw_done_i` + `st_iters/ok/nunsat/hchg/sat_i`, `rd_resp_ev_i`, `wr_resp_ev_i`, `llr_range_ev_i`, `rd_stall_ev_i`, `wr_stall_ev_i`) | 레지스터 맵 `ip1_arch.md` 8.1, 호출 규칙 8.2, 구현 보충 8.6 |
+| `ldpc_dec_top` | `FCLK_MHZ`, `P`, `SH_PIPE`, `QD`, `ET_LAT`, `ADDR_W`(12), `IDW`(6), `MAX_BURST`(16), `OUTS`(4), `RD_FIFO`, `WR_FIFO`, `SATF_D`(4, ≥ 3) (N4-8 구현) | `clk`, `rst_n`, `s_axi_*`(AXI4-Lite), `m_axi_*`(AXI4 master 64 bit, read/write 묶음, HP 포트 하나), `irq_o`(done_sticky 레벨) | 인스턴스, 배선, call 순서기(read 명령 1개, 끝난 codeword/적재된 반쪽 계수), 종료 판정, llr_sat bit FIFO(`sync_fifo` W 1, 깊이 근거 `ip1_arch.md` 8.6)만 |
 
 ### 3.6 앞 프로젝트에서 재사용하는 파일 (llm-pim-soc, 같은 워크스페이스의 자작 코드)
 | 원본 (`progress/llm-pim-soc/`) | 이 프로젝트 | 수정 | 근거 |

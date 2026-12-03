@@ -109,3 +109,12 @@
 - 운영: agent가 `sim/mut/`(커밋 제외 작업 디렉토리)의 `m.py`, `run.sh`를 덮어썼을 수 있다고 보고. 추적 파일 아님. 이전 mutation 재현 스크립트 일부에 영향 가능.
 - 미확인: 실제 core와의 연결(N4-8), `out_pack` 처리율(구조 계산값만), 합성 수치.
 - 다음: N4-8(`ldpc_dec_csr`, `ldpc_dec_top`).
+
+## 2026-12-02: N4-8 CSR과 top (`ldpc_dec_csr`, `ldpc_dec_top`, IP1 top G4)  [notion: pending]
+- 한 일(hw-worker): `rtl/l3/ldpc_dec_csr.sv`(레지스터 맵, descriptor 검사, 결과와 counter), `rtl/l3/ldpc_dec_top.sv`(`axil_slave`, csr, `axi_rd_eng`, `llr_load`, sat bit FIFO, `ldpc_dec_core`, `out_pack`, `axi_wr_eng` 배선과 call control), TB 2개, cfg 5개. 하위 모듈은 수정 없음. `ip1_arch.md` 8.6(구현 보충) 추가.
+- 결과 [측정, 수퍼바이저 재실행]: `make test` rc 0. `./sim/run.sh all` 416 run, fails 0(wall 1,157 s), 새 run 35개 모두 PASS. lint files 23, tops 19, 경고 0.
+- agent 보고 [측정, 시뮬레이션]: CSR TB 12 run, 매 cycle 참조 모델 대조(`rd_data` 약 150만 건) mismatch 0, coverage 42항목. top TB 23 run(m128/s32/t8, P 128~2, NCW 1/2/7/64, ET none/A/B, ITER_MAX 1~63, out_en/stat_en/out_info 8조합, 오류 경로)에서 메모리 image, CSR 전 레지스터, ERR, CYCLES, stall counter mismatch 0. mutation 22개 모두 검출(stride 변이 1개는 t8에서만, m128은 OS = OB라 동일).
+- codeword당 cycle [측정, agent 보고, NCW 16, AXI stall 없음]: ET-A N 5에서 1,420(= 276·5 + 40), 상한 5 정지 1,380(= 276·5). m128에서 N 1은 1,152로 입력 1,152 beat/codeword가 한계(9.2의 입력 한계와 같음). decoder가 한계일 때는 6.5 식, 입력이 더 느리면 입력 간격.
+- 스펙에 없어 정한 것(`ip1_arch.md` 8.6): ITER_MAX 32 bit 저장(64가 0으로 aliasing되지 않게), BAD_DESC와 MISALIGN 독립, descriptor 검사 2단, 종료 시점 e의 정의, RD_STALL 계수 조건, sat FIFO 깊이 4(동시 3개 + 여유 1).
+- 미확인: 합성 수치와 타이밍, 보드. top에서 CYCLES_HI ≠ 0과 종료 cycle의 CTRL 쓰기(CSR 단독 TB에서만), m128 P 32의 top(core 수준만). 출력이 꺼진 call의 종료 시점은 구조에서 유도한 값으로 비교.
+- 다음: N4-9(top 다이어그램, viewer, Notion), 이후 IP2/IP3/IP5.

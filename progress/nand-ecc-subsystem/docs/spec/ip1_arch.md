@@ -314,9 +314,9 @@ CODE=model/code/qc_m128.txt ORD=docs/spec/ip1calc.txt <작업 디렉토리>/t > 
 | 0x44 | OUT_ADDR | RW | 0 | hard 시작(8 B 정렬, `out_en`일 때) |
 | 0x48 | STAT_ADDR | RW | 0 | 상태 레코드 시작(8 B 정렬, `stat_en`일 때) |
 | 0x4C | NCW | RW | 0 | 32 bit 그대로 저장. 유효 1..65535 |
-| 0x50 | ITER_MAX | RW | 20 | [5:0] 1..63 |
-| 0x54 | FLAGS | RW | 0x0D | [1:0] et(0 none, 1 ET-A, 2 ET-B, 3 = BAD_DESC), [2] out_en, [3] stat_en, [4] out_info(1이면 정보 비트 1024 B만) |
-| 0x58 | HCHG_TH | RW | 4096 | 의심 계수 문턱 |
+| 0x50 | ITER_MAX | RW | 20 | 32 bit 그대로 저장(N4-8: NCW와 같은 이유로 64, 65가 0, 1로 aliasing되지 않게). 유효 1..63, core에는 [5:0] |
+| 0x54 | FLAGS | RW | 0x0D | [1:0] et(0 none, 1 ET-A, 2 ET-B, 3 = BAD_DESC), [2] out_en, [3] stat_en, [4] out_info(1이면 정보 비트 1024 B만). [31:5]는 저장하지 않고 0을 읽음(N4-8) |
+| 0x58 | HCHG_TH | RW | 4096 | 의심 계수 문턱(32 bit). call 시작(s)에 latch한 값으로 NSUSP를 센다(N4-8) |
 | 0x60 | LAST_ST0 | R | 0 | 마지막 codeword의 상태 word 0(8.3) |
 | 0x64 | LAST_ST1 | R | 0 | 상태 word 1 |
 | 0x68 | SUM_ITERS | R | 0 | call 안의 iters_used 합 |
@@ -359,6 +359,18 @@ CODE=model/code/qc_m128.txt ORD=docs/spec/ip1calc.txt <작업 디렉토리>/t > 
 5. `ERR`, `CYCLES`, `CYCLES_HI`, `RD_STALL`, `WR_STALL`, 결과 레지스터.
 6. `Xil_DCacheInvalidateRange`(출력, 상태).
 - 측정(`scope.md` 7절): (a) = CYCLES / f, (b) = 1, 6의 시간 + RD_STALL / f, (c) = 2~5의 ARM 시간에서 (a)를 뺀 값.
+
+### 8.6 구현 보충 (N4-8, `rtl/l3/ldpc_dec_csr.sv`, `rtl/l3/ldpc_dec_top.sv`)
+8.1~8.5에 없거나 해석이 필요했던 선택. 틀은 llm-pim-soc `gemv_acc_csr`/`gemv_acc.md` 3절과 같다.
+- **검사 단(C_CHK 2)**: s에 descriptor를 latch, s + 1에 상수 곱(`N · NCW`, `OS · NCW`, `8 · NCW`, shift-add 함수, 곱셈기 없음)과 33 bit 끝 주소를 레지스터 한 단에, v = s + 2에 판정(끝 주소 ≤ 2^32). `C_CHK`는 2..15를 허용하고 판정만 늦어진다. 곱은 NCW[15:0]으로 하고, NCW > 65535는 범위 검사로 BAD_DESC이므로 결과에 영향이 없다. read 명령 길이 `op_in_bytes_o`는 이 곱을 그대로 쓴다(top에 곱을 다시 두지 않음).
+- **BAD_DESC와 MISALIGN은 독립**으로 둘 다 set될 수 있다. 출력 버퍼 검사는 8.3대로 OS · NCW(OB가 아님, t8에서 차이).
+- **ITER_MAX**: 32 bit 저장(8.1 표). **결과 레지스터**(0x60..0x7C)는 수락(s)에 0으로, codeword마다 core `cw_done`(그 codeword의 st_*)에서 갱신. LAST_ST0/1 = 그 codeword의 상태 word(llr_sat 포함), NSUSP = ok && hchg ≥ latch된 HCHG_TH, SUM_HCHG 32 bit 포화, MAX_ITERS [5:0].
+- **종료 e** = NCW번째 `out_pack` `done_o`의 cycle: 출력이 켜져 있으면 그 codeword 마지막 명령의 B handshake cycle, 둘 다 꺼져 있으면 마지막 core `cw_done` + 2(`out_pack`이 반쪽을 해제하는 cycle). CYCLES(64 bit) = e − s, done_sticky와 OPS는 e + 1부터.
+- **RD_STALL** = s + 1 .. e 중 core `in_wait_o`이면서 이번 call에서 적재 완료된 반쪽 수 < NCW인 cycle(마지막 codeword 시작 뒤의 대기는 세지 않음). **WR_STALL** = core `hd_wait_o`. RD_RESP/WR_RESP는 AXI 포트의 R beat / B 응답 handshake마다(engine sticky가 아님), LLR_RANGE는 `llr_load` `range_ev_o`.
+- **core `run_i`** = CSR `busy_o`(v + 1 .. e), `iter_max_i`/`et_mode_i` = latch된 descriptor. call 중의 descriptor 레지스터 쓰기는 진행 중인 call에 영향이 없다.
+- **llr_sat bit FIFO** (`sync_fifo` W 1, `SATF_D` 4): `llr_load` `rdy_o`에서 `sat_cw_o`를 넣고 core `cw_done_o`에서 뺀다(같은 codeword 순서). 항목은 codeword의 rdy부터 cw_done까지 산다. `llr_load`의 미해제 반쪽은 credit으로 2개 이하이고, codeword k + 1의 반쪽 해제(iteration 1의 마지막 읽기 다음 cycle)는 k의 cw_done 뒤다(k + 1의 iteration-1 쓰기는 k의 최종 판정을 기다리고(R5), 둘째 이후 unit의 마지막 읽기는 앞 unit의 P2 load를 기다림(R4); cw_done = 판정 + MB + 5 − ET_LAT). 그래서 동시에 3개(k, k + 1, k + 2)까지 [RTL 규칙에서 유도]. `sync_fifo`는 가득 찬 상태에서 같은 cycle pop이 있어도 push를 받지 않으므로 여유 1을 더해 4. top TB의 최대 level은 46 run 중 44개에서 3, NCW가 작은 2개에서 1이었다 [측정, 회귀 2026-12-02]. overflow/underflow는 시뮬레이션 검사 `TOP_SATF`.
+- **engine 설정**: `cfg_burst_i`/`cfg_outs_i` = 0(MAX_BURST 16, OUTS 4). engine의 `err_clr_i` = start. descriptor 검사로 engine이 거절할 명령은 생기지 않는다(시뮬레이션 검사 `TOP_ENGCMD`).
+- **codeword당 cycle [측정, Questa, top TB +MEAS, AXI stall 없음, NCW 16, cw_done 간격]**: m128(P 128): 오류 없음 ET-A(N 1) 1,152(입력 한계 1,152 beat, 9.2), ET-A N 5 1,420(= 276 · 5 + 40), ET-A 상한 5 정지 1,380(= 276 · 5), 정지 없음 상한 4 1,152(입력 한계). s32(P 32 = Z): ET-A N 1 316(= 276 + 40), N 5 1,420, ET-A 상한 5 1,380, 정지 없음 상한 4 1,095(= 273 · 4 + 3: ET 끔에서는 iteration당 273이고 codeword 경계의 판정 대기 3, 6.5의 식은 ET 켬의 값이라 적용 범위 밖). 6.5의 식은 decoder가 한계일 때의 간격과 같고, 입력(1,152 beat/codeword)이 더 느리면 입력 간격이 된다.
 
 ## 9. 자원과 성능
 
