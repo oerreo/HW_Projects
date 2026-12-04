@@ -99,7 +99,7 @@
 - 미확인: 합성 수치 전부, core 수준의 중간 reset, 추측 읽기의 lane 값 비교(golden trace 없음), m128 분량은 계획(약 1,000 frame)보다 적은 489 codeword.
 - 다음: N4-7(`llr_load`, `out_pack`), N4-8(CSR, top).
 
-## 2026-12-02: N4-7 입력 적재와 출력 패킹 (`llr_load`, `out_pack`)  [notion: pending]
+## 2026-12-02: N4-7 입력 적재와 출력 패킹 (`llr_load`, `out_pack`)  [notion: synced]
 - 한 일(hw-worker): `rtl/l1/llr_load.sv`(int8 LLR stream → LLR buffer 쓰기, 포화와 flag, half credit), `rtl/l1/out_pack.sv`(hard 반쪽 + 상태 → DDR byte image, WSTRB, out_info), 전용 TB와 cfg 6개. `out_pack` TB는 실제 `axi_wr_eng` + `axi_mem_slave`에 연결.
 - 결과 [측정, 수퍼바이저 재실행]: `make test` rc 0. `./sim/run.sh all` 381 run, fails 0(wall 1,054 s), 새 run 35개 모두 PASS. lint files 21, tops 17, 경고 0.
 - agent 보고 [측정, 시뮬레이션]: `llr_load` codeword 4,176개, lane 값 4,325,376개 비교, int8 256값 전부 수신. `out_pack` codeword 10,598개, beat 127,314개, 메모리 byte 1,005,052개 비교, out_en/stat_en/out_info 8조합. mismatch 0. mutation 17개 모두 검출.
@@ -110,7 +110,7 @@
 - 미확인: 실제 core와의 연결(N4-8), `out_pack` 처리율(구조 계산값만), 합성 수치.
 - 다음: N4-8(`ldpc_dec_csr`, `ldpc_dec_top`).
 
-## 2026-12-02: N4-8 CSR과 top (`ldpc_dec_csr`, `ldpc_dec_top`, IP1 top G4)  [notion: pending]
+## 2026-12-02: N4-8 CSR과 top (`ldpc_dec_csr`, `ldpc_dec_top`, IP1 top G4)  [notion: synced]
 - 한 일(hw-worker): `rtl/l3/ldpc_dec_csr.sv`(레지스터 맵, descriptor 검사, 결과와 counter), `rtl/l3/ldpc_dec_top.sv`(`axil_slave`, csr, `axi_rd_eng`, `llr_load`, sat bit FIFO, `ldpc_dec_core`, `out_pack`, `axi_wr_eng` 배선과 call control), TB 2개, cfg 5개. 하위 모듈은 수정 없음. `ip1_arch.md` 8.6(구현 보충) 추가.
 - 결과 [측정, 수퍼바이저 재실행]: `make test` rc 0. `./sim/run.sh all` 416 run, fails 0(wall 1,157 s), 새 run 35개 모두 PASS. lint files 23, tops 19, 경고 0.
 - agent 보고 [측정, 시뮬레이션]: CSR TB 12 run, 매 cycle 참조 모델 대조(`rd_data` 약 150만 건) mismatch 0, coverage 42항목. top TB 23 run(m128/s32/t8, P 128~2, NCW 1/2/7/64, ET none/A/B, ITER_MAX 1~63, out_en/stat_en/out_info 8조합, 오류 경로)에서 메모리 image, CSR 전 레지스터, ERR, CYCLES, stall counter mismatch 0. mutation 22개 모두 검출(stride 변이 1개는 t8에서만, m128은 OS = OB라 동일).
