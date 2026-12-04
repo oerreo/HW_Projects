@@ -14,7 +14,7 @@ from drawio_arch import Page, write  # noqa: E402
 
 
 def top():
-    p = Page('1 top', 'acc_top: architecture', 'Source: rtl/acc_top.sv @ <commit>. Widths from RTL parameters.')
+    p = Page('1 top', 'acc_top: architecture', 'Source: rtl/acc_top.sv @ &lt;commit&gt;. Widths from RTL parameters.')
     ps = p.box(40, 135, 120, 80, 'PS (ARM)<br>driver', 'ext')
     ddr = p.box(40, 330, 120, 90, 'DDR', 'mem')
     g = p.group(240, 80, 760, 400, 'acc_top')

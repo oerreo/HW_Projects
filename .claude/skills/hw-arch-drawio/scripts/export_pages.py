@@ -36,6 +36,8 @@ for i in sel:
             h = max(h, float(g.get('y', 0)) + float(g.get('height')))
     out = os.path.join(args.out_dir, '%s_p%d.%s' % (base, i, args.fmt))
     cmd = ['drawio-cli', '-x', '-f', args.fmt, '-p', str(i), '-o', out, args.drawio]
+    if args.fmt == 'svg':
+        cmd[1:1] = ['--embed-svg-fonts', 'false']   # embedded fonts make each page 0.5..2 MB
     scale = ''
     if args.fmt == 'png':
         long_side = max(w, h, 1)

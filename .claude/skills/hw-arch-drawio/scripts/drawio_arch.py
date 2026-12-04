@@ -73,9 +73,13 @@ class Page:
         self.geo[i] = (x, y, w, h)
         return i
 
-    def group(self, x, y, w, h, text):
-        """Module boundary: dashed outline with the module name at the top. Draw it before its contents."""
-        return self.box(x, y, w, h, text, 'grp', fs=12)
+    def group(self, x, y, w, h, text, align='center'):
+        """Module boundary: dashed outline with the module name at the top (align 'left' keeps it clear of
+        ports on the top side). Draw it before its contents."""
+        i = self.box(x, y, w, h, text, 'grp', fs=12)
+        if align != 'center':
+            self.cells[-1] = self.cells[-1].replace('verticalAlign=top;', 'verticalAlign=top;align=%s;spacingLeft=8;' % align)
+        return i
 
     def text(self, x, y, w, h, text, fs=11, bold=False, align='left'):
         style = 'text;html=1;whiteSpace=wrap;align=%s;verticalAlign=top;fontSize=%d;%s' % (
@@ -97,7 +101,7 @@ class Page:
         lpos   : label position along the edge (-1 source .. 1 target), ldy: label y offset."""
         ex, ey = _pt(s, sf)
         nx, ny = _pt(t, tf)
-        style = ('edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;%s'
+        style = ('edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;jumpStyle=arc;jumpSize=8;%s'
                  'exitX=%.3f;exitY=%.3f;exitDx=0;exitDy=0;entryX=%.3f;entryY=%.3f;entryDx=0;entryDy=0;'
                  'fontSize=10;labelBackgroundColor=default;%s'
                  % (LINE[kind], ex, ey, nx, ny, 'startArrow=block;startFill=1;' if both else ''))
@@ -108,15 +112,25 @@ class Page:
                           '<mxGeometry x="%.2f" y="%d" relative="1" as="geometry">%s</mxGeometry></mxCell>'
                           % (self.nid(), html.escape(label), style, src, dst, lpos, ldy, wp))
 
-    def port(self, box, name, side='l', frac=None, kind='data', out=False, length=70):
+    def port(self, box, name, side='l', frac=None, kind='data', out=False, length=70, to=None, pts=None):
         """Port on the boundary of a box: an arrow from / to free space with the port name.
-        out=False: input (arrow into the box). out=True: output (arrow leaving the box)."""
+        out=False: input (arrow into the box). out=True: output (arrow leaving the box).
+        to  : (x, y) of the free end instead of side + length (a port of an inner block that leaves the
+              enclosing boundary).
+        pts : waypoints, listed from the box outward to the free end (also for inputs)."""
         x, y, w, h = self.geo[box]
         fx, fy = _pt(side, frac)
         px, py = x + fx * w, y + fy * h
         dx, dy = {'l': (-length, 0), 'r': (length, 0), 't': (0, -length), 'b': (0, length)}[side]
-        ox, oy = px + dx, py + dy
-        style = 'html=1;endArrow=block;endFill=1;rounded=0;%sfontSize=10;labelBackgroundColor=default;' % LINE[kind]
+        ox, oy = to if to else (px + dx, py + dy)
+        wp = ''
+        if pts:
+            seq = pts if out else list(reversed(pts))
+            wp = '<Array as="points">%s</Array>' % ''.join('<mxPoint x="%d" y="%d"/>' % q for q in seq)
+            style_route = 'edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;jumpSize=8;'
+        else:
+            style_route = ''
+        style = style_route + 'html=1;endArrow=block;endFill=1;rounded=0;%sfontSize=10;labelBackgroundColor=default;' % LINE[kind]
         if out:
             geo = ('<mxPoint x="%d" y="%d" as="targetPoint"/>' % (ox, oy))
             ends = 'source="%s"' % box
@@ -126,8 +140,8 @@ class Page:
             ends = 'target="%s"' % box
             style += 'entryX=%.3f;entryY=%.3f;entryDx=0;entryDy=0;' % (fx, fy)
         self.cells.append('<mxCell id="%s" value="%s" style="%s" edge="1" parent="1" %s>'
-                          '<mxGeometry y="-9" relative="1" as="geometry">%s</mxGeometry></mxCell>'
-                          % (self.nid(), html.escape(name), style, ends, geo))
+                          '<mxGeometry y="-9" relative="1" as="geometry">%s%s</mxGeometry></mxCell>'
+                          % (self.nid(), html.escape(name), style, ends, geo, wp))
 
     # ------------------------------------------------------------------ legend
     def legend(self, x, y):
@@ -154,7 +168,18 @@ class Page:
                 % (idx, html.escape(self.name), ''.join(self.cells)))
 
 
+def _check_labels(pages):
+    import re
+    for pg in pages:
+        for c in pg.cells:
+            for m in re.finditer(r'&lt;(/?)([A-Za-z_][\w ]*)&gt;', c):
+                if m.group(2).split()[0].lower() not in ('br', 'b', 'i', 'u', 'sub', 'sup', 'font', 'span', 'div'):
+                    print('[drawio] WARNING page %r: "<%s>" in a label is read as an HTML tag and disappears; '
+                          'write &lt;%s&gt;' % (pg.name, m.group(2), m.group(2)))
+
+
 def write(path, pages):
+    _check_labels(pages)
     with open(path, 'w') as f:
         f.write('<mxfile host="drawio" version="24.0.0">')
         for i, pg in enumerate(pages):

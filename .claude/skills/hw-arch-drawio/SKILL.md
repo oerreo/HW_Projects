@@ -68,7 +68,7 @@ pipeline(블록, 기능, cycle 단위)은 이 스킬이 아니라 `hls-pipeline-
 |---|---|
 | `scripts/drawio_arch.py` | 그리기 라이브러리: `Page(name, title, note)`, `box()`, `group()`, `edge()`, `port()`, `note()`, `text()`, `legend()`, `write()` |
 | `scripts/export_pages.py <file.drawio> <out dir> [--fmt svg\|png] [--pages 1,3]` | 페이지별 내보내기. png는 확인용(긴 변 2000 px 이하로 배율 자동), svg는 커밋용 |
-| `scripts/drawio_pipe.py` | (저장소 사본에만) pipeline 그리기 라이브러리. `hls-pipeline-drawio`의 것과 API가 같고 색 이름만 일반화(`ctrl`, `dp`, `mem`, `bus`, `ext`, `c1`..`c6`, `io`, `hs`). RTL 설계의 pipeline은 c-step 대신 pipeline register 단을 한 칸으로 그린다 |
+| `scripts/drawio_pipe.py` | pipeline 그리기 라이브러리. `hls-pipeline-drawio`의 것과 API가 같고 색 이름을 일반화(`ctrl`, `dp`, `mem`, `bus`, `ext`, `c1`..`c6`, `io`, `hs`), `Page(name, title, note)`와 `cycle_section(..., c0=1)` 추가. RTL 설계의 pipeline은 c-step 대신 pipeline register 단을 한 칸으로 그린다 |
 | `examples/example_arch.py <out.drawio>` | 2쪽짜리 예제 spec. 새 그림은 이 파일을 복사해 시작한다 |
 
 ```python
@@ -98,6 +98,11 @@ draw.io CLI는 `drawio-cli`(`~/bin/drawio-cli`, headless 래퍼)를 쓴다. 없�
 
 ## 주의
 
+- 선이 교차하면 자동으로 arc(jump)로 그려진다. 그래도 교차가 많으면 배치를 바꾼다.
+- `group(..., align='left')`: 위쪽에 port가 있으면 모듈 이름을 왼쪽에 둔다.
+- `port(..., to=(x, y), pts=[...])`: 안쪽 블록의 port를 바깥 경계 밖까지 끌어낼 때. `pts`는 입력이든 출력이든 **블록에서 바깥 방향 순서**로 적는다.
+- 라벨에 `<name>`을 그대로 쓰면 HTML 태그로 읽혀 사라진다(`write()`가 경고한다). `&lt;name&gt;`으로 쓴다.
+- SVG는 폰트를 넣지 않고 내보낸다(`export_pages.py`가 처리. 넣으면 페이지당 0.5~2 MB).
 - 한 페이지의 블록은 15개 안팎까지. 넘으면 모듈 페이지로 내린다.
 - 같은 신호를 두 페이지에 그릴 때 이름과 폭이 같아야 한다(top 페이지의 화살표 = 모듈 페이지의 port).
 - 회사 프로젝트의 그림을 개인 저장소로, 또는 그 반대로 옮기지 않는다. 스킬과 라이브러리만 공용이다.

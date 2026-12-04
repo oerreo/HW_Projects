@@ -40,11 +40,17 @@ COL = {   # name: (fill, stroke). Block kinds follow hw-arch-drawio; c1..c6 are 
 
 
 class Page:
-    def __init__(self, name):
+    def __init__(self, name, title=None, note=None):
         self.name = name
         self.cells = []
         self.n = 2
         self.y = 0            # running y for stacked sections
+        if title:
+            self.text(0, 0, 2400, 26, title, fs=16, bold=True)
+            self.y = 34
+        if note:
+            self.text(0, 30, 2400, 20, note, fs=11)
+            self.y = 64
 
     def nid(self):
         self.n += 1
@@ -108,9 +114,10 @@ class Page:
     # ------------------------------------------------------------------
     # cycle level: one block = one clock, 3 iterations offset by II
     # ------------------------------------------------------------------
-    def cycle_section(self, x, y, title, note, steps, col, ii=1, iters=3, iter_names=None):
+    def cycle_section(self, x, y, title, note, steps, col, ii=1, iters=3, iter_names=None, c0=0):
         """steps: list of (label, kind), kind in {'calc', 'io', 'hs'} (calc uses col).
-        Returns the y below the section."""
+        c0: number of the first step label (1 for Catapult c-steps). Page(name, title, note) leaves
+        the first free y in self.y. Returns the y below the section."""
         self.text(x, y, 2400, 22, title, fs=12, bold=True)
         self.text(x, y + 20, 2400, 20, note, fs=10)
         y += 44
@@ -128,7 +135,7 @@ class Page:
             x0 = x + CLW + k * ii * CW
             for s, (label, kind) in enumerate(steps):
                 c = col if kind == 'calc' else kind
-                self.rect(x0 + s * CW, yy, CW, CH, 'c%d: %s' % (s, label), c, fs=9)
+                self.rect(x0 + s * CW, yy, CW, CH, 'c%d: %s' % (s + c0, label), c, fs=9)
         return y + iters * CH + 30
 
     def xml(self, idx):
