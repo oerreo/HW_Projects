@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LDPC Decoder Player</title>
+<style>
+/* Single page, no external resources. Sticky player bar; base-matrix grid and Q ring next to the cycle
+   detail (two columns on wide screens); CNU result, timeline, iteration and codeword tables below. */
+:root {
+  --bg: #f3f5f8; --panel: #ffffff; --panel-2: #eef1f6; --fg: #16202c; --muted: #566173;
+  --line: #cfd6e0; --accent: #1f5fbf; --accent-bg: #dce8fb; --warn-bg: #fff4d6; --warn-fg: #6b4e00;
+  --rd: #1f5fbf; --rd-soft: #b9d0f4; --wr: #c2410c; --wr-soft: #f6c9ab; --blk: #d9dfe8; --spec: #8a5cc2;
+  --drop: #c2185b; --ok: #2e7d32; --pend: #a07c00; --live: #2f6fd0; --def: #e0a800;
+  --cw0: #1f5fbf; --cw1: #2e8b57;
+  --font-ui: "Segoe UI", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e131a; --panel: #151c26; --panel-2: #1c2531; --fg: #e3e9f1; --muted: #9ba7b7;
+    --line: #2c3747; --accent: #82acf5; --accent-bg: #1d3150; --warn-bg: #3a3014; --warn-fg: #f2d68a;
+    --rd: #6ea0f0; --rd-soft: #24406b; --wr: #fb923c; --wr-soft: #5a3216; --blk: #2a3442; --spec: #b99af0;
+    --drop: #f06292; --ok: #6fcf7f; --pend: #e0c040; --live: #6ea0f0; --def: #e0c040;
+    --cw0: #6ea0f0; --cw1: #5fcf8f;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e131a; --panel: #151c26; --panel-2: #1c2531; --fg: #e3e9f1; --muted: #9ba7b7;
+  --line: #2c3747; --accent: #82acf5; --accent-bg: #1d3150; --warn-bg: #3a3014; --warn-fg: #f2d68a;
+  --rd: #6ea0f0; --rd-soft: #24406b; --wr: #fb923c; --wr-soft: #5a3216; --blk: #2a3442; --spec: #b99af0;
+  --drop: #f06292; --ok: #6fcf7f; --pend: #e0c040; --live: #6ea0f0; --def: #e0c040;
+  --cw0: #6ea0f0; --cw1: #5fcf8f;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-ui);
+  font-size: 14px; line-height: 1.45; overflow-x: hidden; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 16px 32px; }
+h1 { font-size: 20px; margin: 16px 0 2px; }
+h2 { font-size: 15px; margin: 0 0 8px; }
+.sub { color: var(--muted); margin: 0 0 8px; }
+.warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 6px; padding: 8px 10px;
+  margin: 8px 0; font-size: 13px; }
+.bar { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 8px 0;
+  border-bottom: 1px solid var(--line); }
+.row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+button, select { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 6px; padding: 4px 9px; min-height: 32px; cursor: pointer; }
+button:hover, select:hover { border-color: var(--accent); }
+button:focus-visible, select:focus-visible, input:focus-visible, canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+select { max-width: 100%; }
+.scrub { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.scrub input { flex: 1 1 auto; min-width: 0; }
+.mono { font-family: var(--font-mono); font-size: 12.5px; }
+.pos { white-space: nowrap; }
+.grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 12px; margin-top: 12px; }
+@media (max-width: 900px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0; }
+.full { margin-top: 12px; }
+svg text { fill: var(--fg); font-family: var(--font-ui); }
+svg .lbl { fill: var(--muted); font-size: 10px; }
+dl.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 10px; margin: 0; }
+dl.kv dt { color: var(--muted); }
+dl.kv dd { margin: 0; overflow-wrap: anywhere; }
+.tag { display: inline-block; border-radius: 4px; padding: 0 5px; font-size: 12px; font-weight: 600;
+  border: 1px solid currentColor; margin-right: 4px; }
+.t-rd { color: var(--rd); } .t-wr { color: var(--wr); } .t-spec { color: var(--spec); } .t-drop { color: var(--drop); }
+.t-ok { color: var(--ok); } .t-pend { color: var(--pend); } .t-mut { color: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; font-size: 12.5px; }
+.sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -1px; margin-right: 4px;
+  border: 1px solid var(--line); }
+.tblw { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { border-bottom: 1px solid var(--line); padding: 3px 6px; text-align: right; white-space: nowrap; }
+th { color: var(--muted); font-weight: 600; }
+th:first-child, td:first-child { text-align: left; }
+tr.cur td { background: var(--accent-bg); }
+td.fut { color: var(--muted); }
+.note { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
+.tl-wrap { position: relative; }
+#tl { display: block; width: 100%; height: 64px; cursor: pointer; background: var(--panel-2); border-radius: 4px; }
+.smp { display: grid; grid-template-columns: max-content repeat(8, minmax(0, 1fr)); gap: 1px 6px; font-size: 12px; }
+.smp div { text-align: right; font-family: var(--font-mono); }
+.smp div.h { color: var(--muted); }
+.smp div:first-child, .smp div.l { text-align: left; color: var(--muted); font-family: var(--font-ui); }
+.ev { margin: 0; padding-left: 18px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>LDPC Decoder Player</h1>
+<p class="sub">QC-LDPC layered min-sum decoder core(<span class="mono">ldpc_dec_core</span>)의 RTL 시뮬레이션 trace를 cycle 단위로 재생한다. 읽기와 쓰기 위치, scoreboard와 Q ring, CNU 결과, iteration 끝의 syndrome 판정, codeword 결과를 보여 준다.</p>
+<div class="warn" id="warn">값은 모두 Questa RTL 시뮬레이션 trace(TB cycle 번호)다. 보드 측정값이 아니다. lane 값은 128개 전부가 아니라 요약(최소, 최대, 개수)과 표본 lane 8개다.</div>
+
+<div class="bar">
+  <div class="row">
+    <select id="scene" aria-label="장면"></select>
+    <select id="smode" aria-label="step 단위">
+      <option value="cyc">step = 1 cycle</option>
+      <option value="act">step = 읽기/쓰기가 있는 cycle</option>
+      <option value="bnd">step = iteration/판정 경계</option>
+    </select>
+    <button id="b-first" title="처음 (Home)" aria-label="처음">|&lt;</button>
+    <button id="b-prev" title="한 step 뒤 (왼쪽 화살표)" aria-label="한 step 뒤">&lt;</button>
+    <button id="b-play" title="재생 / 정지 (space)" aria-label="재생">재생</button>
+    <button id="b-next" title="한 step 앞 (오른쪽 화살표)" aria-label="한 step 앞">&gt;</button>
+    <button id="b-last" title="끝 (End)" aria-label="끝">&gt;|</button>
+    <select id="speed" aria-label="속도">
+      <option value="2">2 step/s</option><option value="5">5 step/s</option>
+      <option value="10" selected>10 step/s</option><option value="30">30 step/s</option>
+      <option value="100">100 step/s</option><option value="300">300 step/s</option>
+    </select>
+    <button id="b-theme" title="테마" aria-label="테마 전환">테마: 자동</button>
+  </div>
+  <div class="scrub">
+    <input type="range" id="scrub" min="0" max="0" value="0" aria-label="step 위치">
+    <span class="pos mono" id="pos"></span>
+  </div>
+</div>
+
+<p class="sub mono" id="sceneinfo" style="margin-top:8px"></p>
+
+<div class="grid">
+  <div class="panel">
+    <h2>base matrix: 현재 읽기와 쓰기</h2>
+    <svg id="bm" width="100%" role="img" aria-label="base matrix 격자"></svg>
+    <div class="legend">
+      <span><span class="sw" style="background:var(--rd)"></span>이 cycle의 읽기</span>
+      <span><span class="sw" style="background:var(--rd-soft)"></span>같은 unit에서 이미 읽은 열</span>
+      <span><span class="sw" style="background:var(--wr)"></span>이 cycle의 쓰기</span>
+      <span><span class="sw" style="background:var(--wr-soft)"></span>같은 unit에서 이미 쓴 열</span>
+      <span><span class="sw" style="background:var(--blk)"></span>0이 아닌 block</span>
+      <span><span class="sw" style="background:var(--pend)"></span>scoreboard pending 열(위 막대)</span>
+    </div>
+    <h2 style="margin-top:12px">Q ring</h2>
+    <svg id="qr" width="100%" role="img" aria-label="Q ring 점유"></svg>
+    <div class="legend">
+      <span><span class="sw" style="background:var(--live)"></span>live slot</span>
+      <span><span class="sw" style="background:var(--def)"></span>해제 보류(판정 대기 중 plan)</span>
+      <span>아래 삼각형: 다음 Q 쓰기 위치 qptr</span>
+    </div>
+  </div>
+  <div class="panel">
+    <h2>현재 cycle</h2>
+    <dl class="kv" id="detail"></dl>
+  </div>
+</div>
+
+<div class="grid">
+  <div class="panel">
+    <h2>CNU 결과 (가장 최근 unit)</h2>
+    <div id="cnu"></div>
+  </div>
+  <div class="panel">
+    <h2>lane 표본 (이 cycle)</h2>
+    <div id="lanes"></div>
+  </div>
+</div>
+
+<div class="panel full">
+  <h2>타임라인</h2>
+  <div class="tl-wrap"><canvas id="tl" tabindex="0" aria-label="타임라인, 누르면 그 cycle로 이동"></canvas></div>
+  <div class="legend">
+    <span>위: 읽기</span><span>가운데: 쓰기</span><span>아래: 판정과 codeword 완료</span>
+    <span><span class="sw" style="background:var(--cw0)"></span>짝수 codeword</span>
+    <span><span class="sw" style="background:var(--cw1)"></span>홀수 codeword</span>
+    <span><span class="sw" style="background:var(--spec)"></span>추측 읽기(유지)</span>
+    <span><span class="sw" style="background:var(--drop)"></span>추측 읽기(취소)</span>
+    <span><span class="sw" style="background:var(--ok)"></span>판정: 정지</span>
+    <span><span class="sw" style="background:var(--muted)"></span>판정: 계속</span>
+  </div>
+</div>
+
+<div class="panel full">
+  <h2>iteration</h2>
+  <div class="tblw"><table id="itt"></table></div>
+  <p class="note">아직 일어나지 않은 값은 흐리게 "·"로 둔다. hard 변화: 그 iteration 쓰기들의 popcount(h ^ ha) 합, hchg는 codeword 누적(et_unit). nunsat: 판정 시점 syndrome의 불만족 check 수. 추측: 앞 iteration 판정 cycle 이전(같은 cycle 포함)에 나간 읽기.</p>
+</div>
+
+<div class="panel full">
+  <h2>codeword 결과</h2>
+  <div class="tblw"><table id="cwt"></table></div>
+</div>
+
+<div class="panel full">
+  <h2>trace 출처</h2>
+  <div id="src" class="note"></div>
+</div>
+</div>
+
+<script>
+"use strict";
+const DATA = /*__TRACE_DATA__*/;
+const SCH = DATA.schema;
+const IX = {};
+for (const k of Object.keys(SCH)) { IX[k] = {}; SCH[k].forEach((f, i) => { IX[k][f] = i; }); }
+const S = IX.steps;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const MODE = ["none", "ET-A", "ET-B"];
+const NS = "http://www.w3.org/2000/svg";
+
+let sc = null, list = [], pos = 0, timer = null;
+let cyc2i = null;      // cycle -> index into sc.steps
+
+function rec(kind, arr) { const o = {}; SCH[kind].forEach((f, i) => { o[f] = arr[i]; }); return o; }
+function hexbit(h, i) {
+  const d = h.length - 1 - (i >> 2);
+  if (d < 0) return 0;
+  return (parseInt(h[d], 16) >> (i & 3)) & 1;
+}
+function popHex(h) { let n = 0; for (const ch of h) { let v = parseInt(ch, 16); while (v) { n += v & 1; v >>= 1; } } return n; }
+
+// ------------------------------------------------------------------ scene setup
+function buildLists() {
+  const st = sc.steps, act = [], bnd = [];
+  const bset = new Set();
+  for (const cw of sc.cws) { bset.add(cw.start); bset.add(cw.dec); bset.add(cw.done); }
+  for (const it of sc.iters) { bset.add(it.rs); bset.add(it.ws); bset.add(it.we); bset.add(it.dec); }
+  for (const a of sc.aborts) bset.add(a);
+  for (const d of sc.drops) bset.add(d.rs);
+  for (const c of Object.keys(sc.cancels)) bset.add(+c);
+  st.forEach((s, i) => {
+    const c = s[S.c];
+    if (s[S.go] || sc.writes[c] !== undefined) act.push(i);
+    if (bset.has(c)) bnd.push(i);
+  });
+  sc._lists = { cyc: st.map((_, i) => i), act, bnd };
+  cyc2i = new Map(st.map((s, i) => [s[S.c], i]));
+}
+
+function setScene(i) {
+  stop();
+  sc = DATA.scenes[i];
+  if (!sc._lists) buildLists();
+  else cyc2i = new Map(sc.steps.map((s, k) => [s[S.c], k]));
+  const h = sc.hdr;
+  $("sceneinfo").textContent = `run ${sc.test}/${sc.label}: code ${h.code} (Z ${h.Z}, ${h.MB} x ${h.NB}), P ${h.P}, QD ${h.QD}, ` +
+    `SH_PIPE ${h.SH_PIPE} (A ${h.A}, B ${h.B}), ET_LAT ${h.ET_LAT}, format (${h.W_CH},${h.W_M},${h.W_A}), seed ${h.seed}; ` +
+    `cycle ${sc.c0}..${sc.c1}`;
+  $("src").innerHTML = `Questa run <span class="mono">${esc(sc.test)}/${esc(sc.label)}</span>, plusargs ` +
+    `<span class="mono">${esc(sc.args)}</span>. frame: ` +
+    sc.cws.map((c) => `cw ${c.k} = <span class="mono">${esc(c.tag)}</span> (${MODE[c.mode]}, 상한 ${c.itmax})`).join(", ") +
+    `. 읽기 ${sc.n.reads}, 쓰기 ${sc.n.writes}, 추측 읽기 ${sc.n.spec}(그중 취소 ${sc.n.drop}). ` +
+    `생성: TB의 <span class="mono">+VTRACE</span> dump -> <span class="mono">docs/viewer/tools/build_viewer.py</span> (docs/viewer/README.md).`;
+  drawGridBase();
+  drawQBase();
+  setMode($("smode").value, sc.c0);
+  drawTimeline();
+}
+
+function setMode(m, keepCycle) {
+  list = sc._lists[m];
+  const want = cyc2i.get(keepCycle) ?? 0;
+  let p = 0;
+  for (let k = 0; k < list.length; k++) { if (list[k] <= want) p = k; else break; }
+  $("scrub").max = Math.max(0, list.length - 1);
+  go(p);
+}
+
+// ------------------------------------------------------------------ base matrix grid
+let gridCells = null, gridPend = null, gridGeom = null;
+function drawGridBase() {
+  const svg = $("bm"); svg.innerHTML = "";
+  const MB = sc.code.MB, NB = sc.code.NB;
+  const lw = 26, top = 22, cw = Math.min(40, Math.max(9, Math.floor(880 / NB))), ch = Math.min(30, Math.max(16, cw));
+  const W = lw + NB * cw + 4, H = top + MB * ch + 18;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  gridGeom = { lw, top, cw, ch };
+  gridCells = []; gridPend = [];
+  const step = NB > 24 ? 8 : 1;
+  for (let c = 0; c < NB; c++) {
+    const p = document.createElementNS(NS, "rect");
+    p.setAttribute("x", lw + c * cw + 1); p.setAttribute("y", top - 9); p.setAttribute("width", cw - 2); p.setAttribute("height", 6);
+    p.setAttribute("fill", "var(--pend)"); p.setAttribute("visibility", "hidden");
+    svg.appendChild(p); gridPend.push(p);
+    if (c % step === 0) {
+      const t = document.createElementNS(NS, "text");
+      t.setAttribute("x", lw + c * cw + 1); t.setAttribute("y", H - 4); t.setAttribute("class", "lbl"); t.textContent = c;
+      svg.appendChild(t);
+    }
+  }
+  for (let r = 0; r < MB; r++) {
+    const t = document.createElementNS(NS, "text");
+    t.setAttribute("x", 2); t.setAttribute("y", top + r * ch + ch * 0.68); t.setAttribute("class", "lbl"); t.textContent = "L" + r;
+    svg.appendChild(t);
+    gridCells.push([]);
+    for (let c = 0; c < NB; c++) {
+      const s = sc.code.shift[r][c];
+      const e = document.createElementNS(NS, "rect");
+      e.setAttribute("x", lw + c * cw + 0.5); e.setAttribute("y", top + r * ch + 0.5);
+      e.setAttribute("width", cw - 1); e.setAttribute("height", ch - 1); e.setAttribute("rx", 1.5);
+      e.setAttribute("fill", s >= 0 ? "var(--blk)" : "none");
+      e.setAttribute("stroke", "var(--line)"); e.setAttribute("stroke-width", 0.5);
+      const ti = document.createElementNS(NS, "title");
+      ti.textContent = s >= 0 ? `layer ${r}, 열 ${c}, shift ${s}` : `layer ${r}, 열 ${c}: 0 block`;
+      e.appendChild(ti);
+      svg.appendChild(e);
+      gridCells[r].push(e);
+      if (s >= 0 && cw >= 24) {
+        const tt = document.createElementNS(NS, "text");
+        tt.setAttribute("x", lw + c * cw + cw / 2); tt.setAttribute("y", top + r * ch + ch * 0.66);
+        tt.setAttribute("text-anchor", "middle"); tt.setAttribute("class", "lbl"); tt.textContent = s;
+        tt.setAttribute("pointer-events", "none");
+        svg.appendChild(tt);
+      }
+    }
+  }
+}
+
+// cells of the read unit and write unit around step index i
+function unitCells(i) {
+  const st = sc.steps, rd = [], wr = [];
+  let cur = null;
+  for (let k = i; k >= 0 && k > i - 400; k--) {
+    const s = st[k];
+    if (!s[S.go]) continue;
+    const key = s[S.rk] + "/" + s[S.it] + "/" + s[S.r];
+    if (cur === null) cur = key;
+    if (key !== cur) break;
+    rd.push([s[S.r], s[S.col], k === i]);
+    if (s[S.j] === 0) break;
+  }
+  let wk = null;
+  for (let k = i; k >= 0 && k > i - 400; k--) {
+    const w = sc.writes[st[k][S.c]];
+    if (!w) continue;
+    const W = IX.writes;
+    const key = w[W.k] + "/" + w[W.it] + "/" + w[W.r];
+    if (wk === null) wk = key;
+    if (key !== wk) break;
+    wr.push([w[W.r], w[W.col], k === i]);
+  }
+  return { rd, wr };
+}
+
+function paintGrid(i) {
+  const MB = sc.code.MB, NB = sc.code.NB, s = sc.steps[i];
+  for (let r = 0; r < MB; r++) for (let c = 0; c < NB; c++) {
+    gridCells[r][c].setAttribute("fill", sc.code.shift[r][c] >= 0 ? "var(--blk)" : "none");
+  }
+  const u = unitCells(i);
+  for (const [r, c, now] of u.rd) gridCells[r][c].setAttribute("fill", now ? "var(--rd)" : "var(--rd-soft)");
+  for (const [r, c, now] of u.wr) {
+    const e = gridCells[r][c];
+    if (now) e.setAttribute("fill", "var(--wr)");
+    else if (e.getAttribute("fill") === "var(--blk)") e.setAttribute("fill", "var(--wr-soft)");
+  }
+  for (let c = 0; c < NB; c++) gridPend[c].setAttribute("visibility", hexbit(s[S.sb], c) ? "visible" : "hidden");
+}
+
+// ------------------------------------------------------------------ Q ring
+let qCells = null, qPtr = null, qGeom = null;
+function drawQBase() {
+  const svg = $("qr"); svg.innerHTML = "";
+  const QD = sc.hdr.QD, cw = Math.max(8, Math.floor(900 / QD)), W = QD * cw + 4, H = 30;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  qGeom = { cw };
+  qCells = [];
+  for (let q = 0; q < QD; q++) {
+    const e = document.createElementNS(NS, "rect");
+    e.setAttribute("x", 2 + q * cw + 0.5); e.setAttribute("y", 2); e.setAttribute("width", cw - 1); e.setAttribute("height", 16);
+    e.setAttribute("rx", 1.5); e.setAttribute("stroke", "var(--line)"); e.setAttribute("stroke-width", 0.5);
+    const ti = document.createElementNS(NS, "title"); ti.textContent = "Q slot " + q; e.appendChild(ti);
+    svg.appendChild(e); qCells.push(e);
+  }
+  qPtr = document.createElementNS(NS, "path");
+  qPtr.setAttribute("fill", "var(--fg)");
+  svg.appendChild(qPtr);
+}
+function paintQ(s) {
+  const QD = sc.hdr.QD;
+  for (let q = 0; q < QD; q++) {
+    const lv = hexbit(s[S.qlive], q), df = hexbit(s[S.qdef], q);
+    qCells[q].setAttribute("fill", df ? "var(--def)" : lv ? "var(--live)" : "var(--panel-2)");
+  }
+  const x = 2 + s[S.qptr] * qGeom.cw + qGeom.cw / 2;
+  qPtr.setAttribute("d", `M ${x} 20 l -5 8 l 10 0 z`);
+}
+
+// ------------------------------------------------------------------ helpers over the trace
+function cwAt(c) { let k = -1; for (const w of sc.cws) if (w.start <= c) k = w.k; return k; }
+function stallText(s) {
+  if (s[S.go]) return null;
+  if (s[S.new]) {
+    if (!s[S.ok_new]) return s[S.busy] || s[S.llr_av] ? "새 codeword 대기: LLR half 없음(입력 적재 중)" : "idle(다음 codeword 없음)";
+  }
+  const why = [];
+  if (!s[S.ok_sb]) why.push(`R1 scoreboard: 열 ${s[S.col]}이 아직 쓰이지 않음`);
+  if (!s[S.ok_q]) why.push(`R3 Q ring: slot ${s[S.qptr]}이 아직 live`);
+  if (!s[S.ok_f]) why.push("R4: F 결과가 아직 P2로 옮겨지지 않음");
+  if (!s[S.ok_new]) why.push("입력 대기");
+  return why.length ? "대기 - " + why.join(", ") : "대기";
+}
+function lastBefore(map, c, lim) {
+  for (let x = c; x >= sc.c0 && x > c - lim; x--) if (map[x] !== undefined) return [x, map[x]];
+  return null;
+}
+function iterOf(k, it) { return sc.iters.find((x) => x.k === k && x.it === it); }
+
+// ------------------------------------------------------------------ render one step
+function render() {
+  const i = list[pos], s = sc.steps[i], c = s[S.c];
+  $("scrub").value = pos;
+  $("pos").textContent = `cycle ${c}  (step ${pos + 1} / ${list.length})`;
+  paintGrid(i);
+  paintQ(s);
+
+  // read side
+  const kR = s[S.new] ? (s[S.go] ? cwAt(c) : cwAt(c) + 1) : cwAt(c);
+  const rows = [];
+  const add = (k, v) => rows.push(`<dt>${k}</dt><dd>${v}</dd>`);
+  add("읽기 pointer", `codeword ${kR >= 0 && kR < sc.cws.length ? kR : "-"}, iteration ${s[S.it]}, layer ${s[S.r]}, slot ${s[S.j]}, 열 ${s[S.col]}`);
+  if (s[S.go]) {
+    let tg = `<span class="tag t-rd">읽기</span>열 ${s[S.col]} from ${s[S.src] ? "LLR buffer" : "APP RAM"}, Q slot ${s[S.qptr]}`;
+    if (s[S.drop]) tg += ` <span class="tag t-drop">추측, 취소됨</span>`;
+    else if (s[S.spec]) tg += ` <span class="tag t-spec">추측(판정 전)</span>`;
+    if (s[S.new]) tg += ` <span class="tag t-ok">codeword 시작</span>`;
+    add("이 cycle 읽기", tg);
+  } else add("이 cycle 읽기", `<span class="t-pend">${esc(stallText(s))}</span>`);
+
+  // write side
+  const w = sc.writes[c];
+  if (w) {
+    const W = IX.writes;
+    let t = `<span class="tag t-wr">쓰기</span>codeword ${w[W.k]}, iteration ${w[W.it]}, layer ${w[W.r]}, 열 ${w[W.col]} (rpos ${w[W.rpos]}): ` +
+      `hard 변화 <b>${w[W.ndlt]}</b> lane, hard 1 ${w[W.nh]} lane, APP ${w[W.amin]}..${w[W.amax]}`;
+    if (w[W.etfirst]) t += ` <span class="tag t-mut">syndrome에 새 hard 삽입</span>`;
+    if (w[W.itlast]) t += ` <span class="tag t-ok">iteration 마지막 쓰기</span>`;
+    if (w[W.cwfirst]) t += ` <span class="tag t-mut">codeword 첫 쓰기</span>`;
+    add("이 cycle 쓰기", t);
+  } else {
+    const x = sc.cancels[c];
+    if (x) add("이 cycle 쓰기", `<span class="tag t-drop">취소</span>판정이 아직 없어 첫 쓰기(layer ${x.r}, 열 ${x.col})를 취소, 판정 뒤 재plan`);
+    else {
+      const st = [];
+      if (s[S.p_wait]) st.push("판정 대기(재plan 예정)");
+      if (s[S.gate_pend]) st.push("예측 plan(판정 전)");
+      add("이 cycle 쓰기", `<span class="t-mut">없음${st.length ? " - " + st.join(", ") : ""}</span>`);
+    }
+  }
+  const pl = [];
+  if (s[S.plan_start]) pl.push("unit plan 시작(F -> plan)"); else if (s[S.replan]) pl.push("취소 뒤 재plan"); else if (s[S.plan]) pl.push("쓰기 1개 plan");
+  if (s[S.p2_load]) pl.push("P2 <- F 적재");
+  if (s[S.release_def]) pl.push("판정 도착: 보류한 Q slot 해제");
+  add("plan / P2", pl.length ? pl.join(", ") : "-");
+  const npend = (() => { let n = 0; for (let k = 0; k < sc.code.NB; k++) n += hexbit(s[S.sb], k); return n; })();
+  add("scoreboard", `pending 열 ${npend}개`);
+  add("Q ring", `live ${popHex(s[S.qlive])} / ${sc.hdr.QD}, 해제 보류 ${popHex(s[S.qdef])}, qptr ${s[S.qptr]}`);
+  add("F / P2", `F ${s[S.f_valid] ? "unit 대기" : "비어 있음"}${s[S.fbusy] ? " (P2 이동 전)" : ""}, 미판정 iteration ${s[S.dec_cnt]}`);
+  add("credit", `LLR half ${s[S.llr_av]}, hard half ${s[S.hd_av]}`);
+
+  // events
+  const ev = [];
+  const itD = sc.iters.find((x) => x.dec === c);
+  if (itD) {
+    const fin = sc.cws[itD.k].dec === c;
+    const verdict = itD.stop ? "정지" : fin ? "상한 도달, 종료" : "계속";
+    ev.push(`<span class="tag ${itD.stop ? "t-ok" : "t-mut"}">ET 판정</span>codeword ${itD.k} iteration ${itD.it}: ` +
+      `syndrome ${itD.sz ? "0" : "0 아님"}, etb ${itD.etb}, hchg ${itD.hchg}, mode ${MODE[itD.mode]} -> <b>${verdict}</b>`);
+  }
+  const itN = sc.iters.find((x) => x.ns_t === c);
+  if (itN) ev.push(`<span class="tag t-mut">nunsat</span>codeword ${itN.k} iteration ${itN.it}: 불만족 check <b>${itN.nunsat}</b>`);
+  if (sc.aborts.includes(c)) ev.push(`<span class="tag t-drop">중단</span>'stop' 판정: 추측 iteration의 읽기를 버리고 다음 cycle부터 다음 codeword`);
+  const cwD = sc.cws.find((x) => x.done === c);
+  if (cwD) ev.push(`<span class="tag t-ok">cw_done</span>codeword ${cwD.k}: ok ${cwD.ok}, iterations ${cwD.iters}, nunsat ${cwD.nunsat}, hchg ${cwD.hchg}`);
+  const itE = sc.iters.find((x) => x.we === c);
+  if (itE) ev.push(`<span class="tag t-mut">iteration 끝</span>codeword ${itE.k} iteration ${itE.it}의 마지막 쓰기, 판정은 ${itE.dec}`);
+  add("사건", ev.length ? `<ul class="ev">${ev.map((x) => `<li>${x}</li>`).join("")}</ul>` : "-");
+  $("detail").innerHTML = rows.join("");
+
+  renderCnu(c);
+  renderLanes(c, w);
+  renderTables(c);
+  drawCursor(c);
+}
+
+function renderCnu(c) {
+  const x = lastBefore(sc.cres, c, 2000);
+  if (!x) { $("cnu").innerHTML = `<p class="note">아직 CNU 결과 없음</p>`; return; }
+  const [t, a] = x, R = rec("cres", a);
+  let tag = "";
+  if (R.drop) tag = ` <span class="tag t-drop">취소된 추측 iteration</span>`;
+  else if (R.spec) tag = ` <span class="tag t-spec">추측 읽기 unit</span>`;
+  const n = sc.hdr.P;
+  let h = `<dl class="kv"><dt>unit</dt><dd>codeword ${R.k}, iteration ${R.it}, layer ${R.r}${tag}</dd>` +
+    `<dt>시점</dt><dd>cycle ${t} (마지막 읽기 ${R.rt} + A + 1)${t === c ? " - 이 cycle" : ""}</dd>` +
+    `<dt>min1 (f1)</dt><dd>${R.f1n} .. ${R.f1x}</dd><dt>min2 (f2)</dt><dd>${R.f2n} .. ${R.f2x}</dd>` +
+    `<dt>부호 곱 1</dt><dd>${R.nsgn} / ${n} check</dd><dt>parity 불만족</dt><dd>${R.npar} / ${n} check (읽은 a 부호의 XOR)</dd></dl>`;
+  const ns = R.s.length, step = Math.max(1, Math.floor(n / ns));
+  h += `<div class="smp" style="margin-top:8px"><div class="l">lane</div>` + R.s.map((_, k) => `<div class="h">${k * step}</div>`).join("") +
+    `<div class="l">f1</div>` + R.s.map((v) => `<div>${v[0]}</div>`).join("") +
+    `<div class="l">f2</div>` + R.s.map((v) => `<div>${v[1]}</div>`).join("") +
+    `<div class="l">idx</div>` + R.s.map((v) => `<div>${v[2]}</div>`).join("") + `</div>`;
+  $("cnu").innerHTML = h;
+}
+
+function renderLanes(c, w) {
+  const n = sc.hdr.P;
+  let h = "";
+  const ci = sc.cin[c];
+  if (ci) {
+    const R = rec("cin", ci), step = Math.max(1, Math.floor(n / R.s.length));
+    h += `<p class="note" style="margin-top:0">CNU 입력 a (cycle ${R.rt}의 읽기, shift 뒤): ${R.amin}..${R.amax}, 음수 ${R.aneg} / ${n}; R_old ${R.rmin}..${R.rmax}</p>`;
+    h += `<div class="smp"><div class="l">lane</div>` + R.s.map((_, k) => `<div class="h">${k * step}</div>`).join("") +
+      `<div class="l">a</div>` + R.s.map((v) => `<div>${v}</div>`).join("") + `</div>`;
+  } else h += `<p class="note" style="margin-top:0">이 cycle에 CNU 입력 없음</p>`;
+  if (w) {
+    const R = rec("writes", w), step = Math.max(1, Math.floor(n / R.s.length));
+    h += `<p class="note">쓰기 APP (VNU 출력, 열 ${R.col}): ${R.amin}..${R.amax}</p>`;
+    h += `<div class="smp"><div class="l">lane</div>` + R.s.map((_, k) => `<div class="h">${k * step}</div>`).join("") +
+      `<div class="l">APP</div>` + R.s.map((v) => `<div>${v}</div>`).join("") + `</div>`;
+  } else h += `<p class="note">이 cycle에 쓰기 없음</p>`;
+  $("lanes").innerHTML = h;
+}
+
+function renderTables(c) {
+  const f = (v, t) => (t <= c ? v : `<span class="fut">·</span>`);
+  let h = `<tr><th>codeword / iteration</th><th>읽기</th><th>추측 읽기</th><th>쓰기</th><th>hard 변화</th><th>hchg 누적</th>` +
+    `<th>판정 cycle</th><th>syndrome</th><th>nunsat</th><th>판정</th></tr>`;
+  const rowsAll = [];
+  for (const x of sc.iters) rowsAll.push({ t: x.rs, x });
+  for (const d of sc.drops) rowsAll.push({ t: d.rs, d });
+  rowsAll.sort((a, b) => a.t - b.t);
+  for (const r of rowsAll) {
+    if (r.d) {
+      const d = r.d, cur = c >= d.rs && c <= d.re + 1;
+      h += `<tr class="${cur ? "cur" : ""}"><td>cw ${d.k} / it ${d.it} <span class="tag t-drop">취소</span></td>` +
+        `<td>${f(`${d.rs}..${d.re}`, d.rs)}</td><td>${f(d.n, d.re)}</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>${f("버림", d.re)}</td></tr>`;
+      continue;
+    }
+    const x = r.x, cur = c >= x.rs && c <= x.dec;
+    const fin = sc.cws[x.k].dec === x.dec;
+    const v = x.stop ? `<span class="t-ok">정지</span>` : fin ? "상한, 종료" : "계속";
+    h += `<tr class="${cur ? "cur" : ""}"><td>cw ${x.k} / it ${x.it}</td><td>${f(`${x.rs}..${x.re}`, x.rs)}</td><td>${f(x.nspec, x.re)}</td>` +
+      `<td>${f(`${x.ws}..${x.we}`, x.ws)}</td><td>${f(x.nchg, x.we)}</td><td>${f(x.hchg, x.dec)}</td><td>${f(x.dec, x.dec)}</td>` +
+      `<td>${f(x.sz ? "0" : "0 아님", x.dec)}</td><td>${f(x.nunsat, x.ns_t)}</td><td>${f(v, x.dec)}</td></tr>`;
+  }
+  $("itt").innerHTML = h;
+  let g = `<tr><th>codeword</th><th>frame</th><th>mode</th><th>상한</th><th>시작</th><th>최종 판정</th><th>cw_done</th>` +
+    `<th>iterations</th><th>종료</th><th>ok</th><th>nunsat</th><th>hchg</th></tr>`;
+  for (const w of sc.cws) {
+    const cur = c >= w.start && c <= w.done, d = w.done;
+    g += `<tr class="${cur ? "cur" : ""}"><td>${w.k}</td><td class="mono">${esc(w.tag)}</td><td>${MODE[w.mode]}</td><td>${w.itmax}</td>` +
+      `<td>${f(w.start, w.start)}</td><td>${f(w.dec, w.dec)}</td><td>${f(w.done, d)}</td><td>${f(w.iters, d)}</td>` +
+      `<td>${f(w.why === "stop" ? "ET 정지" : "상한", d)}</td><td>${f(w.ok ? `<span class="t-ok">1</span>` : "0", d)}</td>` +
+      `<td>${f(w.nunsat, d)}</td><td>${f(w.hchg, d)}</td></tr>`;
+  }
+  $("cwt").innerHTML = g;
+}
+
+// ------------------------------------------------------------------ timeline (canvas)
+let tlImg = null;
+function cssv(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+function drawTimeline() {
+  const cv = $("tl"), dpr = window.devicePixelRatio || 1;
+  const Wd = cv.clientWidth || 800, Hd = 64;
+  cv.width = Math.round(Wd * dpr); cv.height = Math.round(Hd * dpr);
+  const x = cv.getContext("2d");
+  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  x.clearRect(0, 0, Wd, Hd);
+  const n = sc.c1 - sc.c0 + 1, px = (cc) => ((cc - sc.c0) / n) * Wd, bw = Math.max(1, Wd / n);
+  const col = { cw0: cssv("--cw0"), cw1: cssv("--cw1"), spec: cssv("--spec"), drop: cssv("--drop"), ok: cssv("--ok"),
+    mut: cssv("--muted"), fg: cssv("--fg"), wr: cssv("--wr") };
+  for (const s of sc.steps) {
+    const c = s[S.c];
+    if (s[S.go]) {
+      x.fillStyle = s[S.drop] ? col.drop : s[S.spec] ? col.spec : (s[S.rk] % 2 ? col.cw1 : col.cw0);
+      x.fillRect(px(c), 4, bw, 16);
+    }
+    const w = sc.writes[c];
+    if (w) { x.fillStyle = w[IX.writes.k] % 2 ? col.cw1 : col.cw0; x.fillRect(px(c), 24, bw, 16); }
+  }
+  for (const it of sc.iters) {
+    x.fillStyle = it.stop ? col.ok : col.mut;
+    x.fillRect(px(it.dec) - 1, 44, 3, 16);
+  }
+  x.fillStyle = col.fg;
+  for (const w of sc.cws) { x.beginPath(); x.moveTo(px(w.done), 44); x.lineTo(px(w.done) + 6, 52); x.lineTo(px(w.done), 60); x.fill(); }
+  tlImg = x.getImageData(0, 0, cv.width, cv.height);
+}
+function drawCursor(c) {
+  const cv = $("tl"), x = cv.getContext("2d"), dpr = window.devicePixelRatio || 1;
+  if (!tlImg || tlImg.width !== cv.width) drawTimeline();
+  x.putImageData(tlImg, 0, 0);
+  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const Wd = cv.clientWidth || 800, n = sc.c1 - sc.c0 + 1, xx = ((c - sc.c0 + 0.5) / n) * Wd;
+  x.strokeStyle = cssv("--fg"); x.lineWidth = 2;
+  x.beginPath(); x.moveTo(xx, 0); x.lineTo(xx, 64); x.stroke();
+}
+$("tl").addEventListener("click", (e) => {
+  const r = e.currentTarget.getBoundingClientRect();
+  const c = Math.round(sc.c0 + ((e.clientX - r.left) / r.width) * (sc.c1 - sc.c0 + 1) - 0.5);
+  stop();
+  const i = cyc2i.get(Math.max(sc.c0, Math.min(sc.c1, c))) ?? 0;
+  let p = 0;
+  for (let k = 0; k < list.length; k++) { if (list[k] <= i) p = k; else break; }
+  go(p);
+});
+
+// ------------------------------------------------------------------ player
+function go(p) { pos = Math.max(0, Math.min(list.length - 1, p)); render(); }
+function stop() { if (timer) { clearInterval(timer); timer = null; } $("b-play").textContent = "재생"; $("b-play").setAttribute("aria-label", "재생"); }
+function play() {
+  if (timer) { stop(); return; }
+  if (pos >= list.length - 1) go(0);
+  $("b-play").textContent = "정지"; $("b-play").setAttribute("aria-label", "정지");
+  const sp = +$("speed").value, tick = Math.max(16, 1000 / sp), per = Math.max(1, Math.round(sp / (1000 / tick)));
+  timer = setInterval(() => { if (pos >= list.length - 1) { stop(); return; } go(pos + per); }, tick);
+}
+$("b-first").onclick = () => { stop(); go(0); };
+$("b-last").onclick = () => { stop(); go(list.length - 1); };
+$("b-prev").onclick = () => { stop(); go(pos - 1); };
+$("b-next").onclick = () => { stop(); go(pos + 1); };
+$("b-play").onclick = play;
+$("speed").onchange = () => { if (timer) { stop(); play(); } };
+$("scrub").oninput = (e) => { stop(); go(+e.target.value); };
+$("smode").onchange = (e) => { stop(); setMode(e.target.value, sc.steps[list[pos]][S.c]); };
+$("scene").onchange = (e) => setScene(+e.target.value);
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT" && e.key !== " ") return;
+  if (e.key === " ") { e.preventDefault(); play(); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); stop(); go(pos + 1); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); stop(); go(pos - 1); }
+  else if (e.key === "Home") { e.preventDefault(); stop(); go(0); }
+  else if (e.key === "End") { e.preventDefault(); stop(); go(list.length - 1); }
+});
+const THEMES = ["auto", "light", "dark"];
+let theme = 0;
+try { const t = localStorage.getItem("dec_player_theme"); if (t && THEMES.includes(t)) theme = THEMES.indexOf(t); } catch (e) { /* no storage */ }
+function applyTheme() {
+  const t = THEMES[theme];
+  if (t === "auto") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", t);
+  $("b-theme").textContent = "테마: " + { auto: "자동", light: "라이트", dark: "다크" }[t];
+  if (sc) { tlImg = null; drawTimeline(); render(); }
+}
+$("b-theme").onclick = () => { theme = (theme + 1) % 3; try { localStorage.setItem("dec_player_theme", THEMES[theme]); } catch (e) { /* no storage */ } applyTheme(); };
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (THEMES[theme] === "auto") applyTheme(); });
+window.addEventListener("resize", () => { if (sc) { tlImg = null; drawTimeline(); drawCursor(sc.steps[list[pos]][S.c]); } });
+
+DATA.scenes.forEach((s, i) => { const o = document.createElement("option"); o.value = i; o.textContent = s.title; $("scene").appendChild(o); });
+applyTheme();
+setScene(0);
+</script>
+</body>
+</html>

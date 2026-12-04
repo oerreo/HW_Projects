@@ -118,3 +118,13 @@
 - 스펙에 없어 정한 것(`ip1_arch.md` 8.6): ITER_MAX 32 bit 저장(64가 0으로 aliasing되지 않게), BAD_DESC와 MISALIGN 독립, descriptor 검사 2단, 종료 시점 e의 정의, RD_STALL 계수 조건, sat FIFO 깊이 4(동시 3개 + 여유 1).
 - 미확인: 합성 수치와 타이밍, 보드. top에서 CYCLES_HI ≠ 0과 종료 cycle의 CTRL 쓰기(CSR 단독 TB에서만), m128 P 32의 top(core 수준만). 출력이 꺼진 call의 종료 시점은 구조에서 유도한 값으로 비교.
 - 다음: N4-9(top 다이어그램, viewer, Notion), 이후 IP2/IP3/IP5.
+
+## 2026-12-04: N4-9 다이어그램과 viewer, IP1 시뮬레이션 범위 완료  [notion: pending]
+- 한 일: top 다이어그램 `docs/diagrams/ip1_top.md`(doc-writer), viewer `docs/viewer/dec_player.html`과 생성 도구 `docs/viewer/tools/`(hw-worker). core TB에 `+VTRACE` dump 추가(DUT 신호 읽기만, 기본 꺼짐), trace run 2개(`vt_m128` seed 886, `vt_t8` seed 924) 추가.
+- 결과 [측정, 수퍼바이저 재실행]: `make test` rc 0. `./sim/run.sh all` 418 run, fails 0(wall 1,234 s). lint files 23, tops 19, 경고 0. 내 회귀의 trace로 viewer를 다시 만들어 대조 검사 56개 통과, HTML md5가 agent 산출물과 같음(trace 재현).
+- viewer 내용: m128 장면 1,988 step(cw0 상한 3 정지 ok 0 nunsat 406, cw1 ET-A 4 iteration 정지 ok 1, 추측 읽기 52개 취소), t8 장면 353 step. 값은 RTL 시뮬레이션 trace이고 viewer는 decoder 연산을 다시 하지 않음(개수 세기와 짝짓기만).
+- agent 보고: dump 추가 전후 core run 74개의 STATS/CHECKS 줄이 같음. headless Chrome 렌더 검사 18,574건 불일치 0.
+- 스펙 수정(오케스트레이터): `ip1_arch.md` 6.5의 "상한 정지 뒤 ET 정지 codeword는 12~13 cycle 길다"를 조건에 따라 다름(13, 9 두 경우만 측정)으로 고침.
+- 운영: 2026-12-03 사용자 지시로 `machine-limits.md`에 메모리(available 8 GB)와 SSD(여유 100 GB) 점검 규칙 추가됨. 이번 회귀는 시작 직후 확인(available 77 GB, SSD 여유 431 GB, swap 여유 40 GB). 검수 job 파일에 시작 전 점검을 넣음.
+- 미확인: viewer의 쓰기 취소 표시(두 trace에 사례 없음), Firefox/Safari 렌더, P < Z trace. IP1 합성 수치 전부.
+- 다음: IP2 `llr_gen`, IP3 `ldpc_enc`(N4 계속), 이후 IP5 `chan_emu`.

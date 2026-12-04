@@ -220,6 +220,11 @@ module tb_ldpc_dec_core #(
   longint n_lane_vals = 0;
   int   n_reads = 0, n_spec = 0, n_writes = 0, n_iters = 0, n_inwait = 0, n_hdwait = 0, n_stop = 0, n_cap = 0;
   int   it_start[longint];
+  // viewer trace (+VTRACE, end of this file)
+  localparam int NSMP = (P >= 8) ? 8 : P;
+  int    vt_fd = 0;
+  bit    vt_hdr = 0;
+  string vt_path = "";
 
   function automatic int hm(int c); return ((c % HM) + HM) % HM; endfunction
 
@@ -932,6 +937,119 @@ module tb_ldpc_dec_core #(
     end
     gd_close(gx[0]);
     gd_close(gx[1]);
+    if (vt_fd != 0) begin $fclose(vt_fd); vt_fd = 0; end
     $finish;
   end
+
+  // ---------------------------------------------------------------------------------------------
+  // viewer trace (+VTRACE=<file>, N4-9; docs/viewer). Off by default. Observes DUT signals only: it does not
+  // drive anything, call the golden model, use a random number or create an object, and it is the last process
+  // of the module, so the stimulus, the golden and every check are the same with and without it. One line per
+  // event at the negedge of TB cycle cyc (the cycle numbering of the checks and of the CYC lines):
+  //   H <key>=<value> ...                 run configuration (first line)
+  //   K <k> <tag> <itmax> <mode>          frame k of the run (TB configuration, in decoding order)
+  //   Y <c> <go> <new> <ok_new> <ok_sb> <ok_q> <ok_f> <cw> <it> <r> <g> <j> <col> <src_llr> <qptr> <llr_av>
+  //     <hd_av> <fbusy> <f_valid> <p_act> <p_wait> <gate_pend> <dec_cnt> <plan> <plan_start> <replan> <p2_load>
+  //     <release_def> <qlive hex> <qdef hex> <scoreboard != 0 hex> <busy>      dec_ctrl state, every cycle
+  //   C <c> <min a> <max a> <#a<0> <min rold> <max rold> <a of the sample lanes>    cnu_array input (t+A-1)
+  //   F <c> <min f1> <max f1> <min f2> <max f2> <#sgn> <#par> <f1,f2,idx of the sample lanes>   CNU result
+  //   W <c> <cw> <it> <r> <g> <col> <rpos> <#dlt> <#h> <min app> <max app> <itlast> <cwfirst> <etfirst> <skip>
+  //     <app of the sample lanes>         APP / R / hard write (w)
+  //   X <c> <cw> <it> <r> <g> <col>      cancelled gated first write (dec_ctrl cancel)
+  //   A <c>                               abort ('stop' decision: speculative iteration dropped)
+  //   D <c> <stop> <synd_zero> <etb_ok> <hchg> <mode>                      et_unit decision
+  //   N <c> <nunsat>                      et_unit nunsat
+  //   Z <c> <iters> <ok> <nunsat> <hchg> <half>                            cw_done_o and the result record
+  // Hex vectors: bit i = Q slot i / APP word i. Sample lanes: lane s * (P / NSMP), s = 0 .. NSMP-1.
+  // ---------------------------------------------------------------------------------------------
+  initial if ($value$plusargs("VTRACE=%s", vt_path)) begin
+    vt_fd = $fopen(vt_path, "w");
+    if (vt_fd == 0) $fatal(1, "TB_FILE cannot open viewer trace %s", vt_path);
+  end
+
+  task automatic vt_dump();
+    int c = cyc;
+    string s;
+    if (!vt_hdr) begin
+      int kind = 12, etm_v = -1, itmax_v = 0;
+      void'($value$plusargs("KIND=%d", kind));
+      $fdisplay(vt_fd, "H code=%s Z=%0d P=%0d D=%0d MB=%0d NB=%0d QD=%0d SH_PIPE=%0d A=%0d B=2 ET_LAT=%0d W_CH=%0d W_M=%0d W_A=%0d NMS=%0d AUPD=%0d seed=%0d kind=%0d prof=%0d etm=%0d itmax=%0d frames=%0d nsmp=%0d",
+                CODE_NAME, Z, P, D, MB, NB, QD, SH_PIPE, A, ET_LAT, W_CH, W_M, W_A, NMS_NUM, AUPD, seed, kind, prof, etm,
+                itmax_f, nfr, NSMP);
+      foreach (frames[k]) $fdisplay(vt_fd, "K %0d %s %0d %0d", k, frames[k].tag, frames[k].itmax, frames[k].mode);
+      vt_hdr = 1;
+    end
+    // dec_ctrl state
+    begin
+      logic [NB*D-1:0] sbm;
+      for (int i = 0; i < NB * D; i++) sbm[i] = (dut.u_ctrl.sb_q[i] != 2'd0);
+      $fdisplay(vt_fd, "Y %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %h %h %h %0d",
+                c, dut.u_ctrl.rd_go, dut.u_ctrl.rd_new_q, dut.u_ctrl.ok_new, dut.u_ctrl.ok_sb, dut.u_ctrl.ok_q,
+                dut.u_ctrl.ok_f, dut.u_ctrl.rd_cw_q, dut.u_ctrl.rd_it_q, dut.u_ctrl.rd_r_q, dut.u_ctrl.rd_g_q,
+                dut.u_ctrl.rd_j_q, dut.u_ctrl.rom_rcol, dut.u_ctrl.src_llr, dut.u_ctrl.qptr_q, dut.u_ctrl.llr_av_q,
+                dut.u_ctrl.hd_av_q, dut.u_ctrl.fbusy_q, dut.u_ctrl.f_valid_q, dut.u_ctrl.p_act_q, dut.u_ctrl.p_wait_q,
+                dut.u_ctrl.gate_pend_q, dut.u_ctrl.dec_cnt_q, dut.u_ctrl.plan, dut.u_ctrl.plan_start,
+                dut.u_ctrl.replan, dut.u_ctrl.p2_load, dut.u_ctrl.release_def, dut.u_ctrl.qlive_q,
+                dut.u_ctrl.qdef_q, sbm, busy);
+    end
+    // cnu_array input
+    if (dut.cnu_valid) begin
+      int amin = 1 << 20, amax = -(1 << 20), aneg = 0, rmin = 1 << 20, rmax = -(1 << 20);
+      for (int u = 0; u < P; u++) begin
+        int a = $signed(dut.a_sh[u*W_A +: W_A]);
+        int r = $signed(dut.rold_q[SH_PIPE-1][u*W_M +: W_M]);
+        if (a < amin) amin = a;
+        if (a > amax) amax = a;
+        if (a < 0) aneg++;
+        if (r < rmin) rmin = r;
+        if (r > rmax) rmax = r;
+      end
+      s = $sformatf("C %0d %0d %0d %0d %0d %0d", c, amin, amax, aneg, rmin, rmax);
+      for (int k = 0; k < NSMP; k++) s = {s, $sformatf(" %0d", $signed(dut.a_sh[(k*(P/NSMP))*W_A +: W_A]))};
+      $fdisplay(vt_fd, "%s", s);
+    end
+    // CNU result
+    if (dut.res_valid) begin
+      int f1n = 1 << 20, f1x = -1, f2n = 1 << 20, f2x = -1;
+      for (int u = 0; u < P; u++) begin
+        int f1 = int'(dut.res_f1[u*W_F +: W_F]), f2 = int'(dut.res_f2[u*W_F +: W_F]);
+        if (f1 < f1n) f1n = f1;
+        if (f1 > f1x) f1x = f1;
+        if (f2 < f2n) f2n = f2;
+        if (f2 > f2x) f2x = f2;
+      end
+      s = $sformatf("F %0d %0d %0d %0d %0d %0d %0d", c, f1n, f1x, f2n, f2x, $countones(dut.res_sgn), $countones(dut.res_par));
+      for (int k = 0; k < NSMP; k++) begin
+        int u = k * (P / NSMP);
+        s = {s, $sformatf(" %0d,%0d,%0d", int'(dut.res_f1[u*W_F +: W_F]), int'(dut.res_f2[u*W_F +: W_F]),
+                          int'(dut.res_idx[u*IDX_W +: IDX_W]))};
+      end
+      $fdisplay(vt_fd, "%s", s);
+    end
+    // write
+    if (dut.u_ctrl.wr) begin
+      int amin = 1 << 20, amax = -(1 << 20);
+      for (int u = 0; u < P; u++) begin
+        int a = $signed(dut.app_o[u*W_A +: W_A]);
+        if (a < amin) amin = a;
+        if (a > amax) amax = a;
+      end
+      s = $sformatf("W %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d", c, dut.u_ctrl.w.cw, dut.u_ctrl.w.it,
+                    dut.u_ctrl.w.r, dut.u_ctrl.w.g, dut.u_ctrl.w.col, dut.u_ctrl.w.rpos, $countones(dut.dlt),
+                    $countones(dut.h), amin, amax, dut.u_ctrl.w.itlast, dut.u_ctrl.w.cwfirst, dut.u_ctrl.w.etfirst,
+                    dut.u_ctrl.w.skip);
+      for (int k = 0; k < NSMP; k++) s = {s, $sformatf(" %0d", $signed(dut.app_o[(k*(P/NSMP))*W_A +: W_A]))};
+      $fdisplay(vt_fd, "%s", s);
+    end
+    if (dut.u_ctrl.cancel)
+      $fdisplay(vt_fd, "X %0d %0d %0d %0d %0d %0d", c, dut.u_ctrl.w.cw, dut.u_ctrl.w.it, dut.u_ctrl.w.r, dut.u_ctrl.w.g,
+                dut.u_ctrl.w.col);
+    if (dut.u_ctrl.abort) $fdisplay(vt_fd, "A %0d", c);
+    if (dut.et_dec)
+      $fdisplay(vt_fd, "D %0d %0d %0d %0d %0d %0d", c, dut.et_stop, dut.synd_zero, dut.etb_ok, dut.hchg, dut.et_mode);
+    if (dut.ns_valid) $fdisplay(vt_fd, "N %0d %0d", c, dut.nunsat);
+    if (cw_done) $fdisplay(vt_fd, "Z %0d %0d %0d %0d %0d %0d", c, st_iters, st_ok, st_nunsat, st_hchg, st_half);
+  endtask
+
+  always @(negedge clk) if (vt_fd != 0 && active && rst_n) vt_dump();
 endmodule
