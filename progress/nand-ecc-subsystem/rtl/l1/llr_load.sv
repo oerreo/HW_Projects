@@ -3,8 +3,9 @@
 // back to back) -> saturation to W_CH bits -> column assembly -> LLR buffer words of ldpc_dec_core, with the
 // two-half credit of the core.
 //
-// Input stream (valid/ready): in_valid_i / in_ready_o / in_data_i, byte i of a beat = in_data_i[8i +: 8].
-// One codeword = N / 8 beats (N = NB * Z, Z a multiple of 8, so a beat never spans two block columns and a
+// Input stream (valid/ready): in_valid_i / in_ready_o / in_data_i, byte i of a beat = in_data_i[8i +: 8],
+// LPB bytes per beat (8: the DDR beat itself; 16: the lane stream of llr_gen in the top, N4-11, ip2_arch.md 4.3).
+// One codeword = N / LPB beats (N = NB * Z, Z a multiple of LPB, so a beat never spans two block columns and a
 // codeword starts on a beat). The loader does not know the batch length; it loads codewords as long as beats
 // come (the caller sends whole codewords).
 // Saturation (golden g_llr_sat, ip1_arch.md 8.3): x -> max(-CH, min(CH, x)), CH = 2^(W_CH-1) - 1; a byte is out
@@ -30,6 +31,7 @@ module llr_load #(
   parameter  int Z    = ldpc_code_pkg::Z,   // lifting size, multiple of 8
   parameter  int NB   = ldpc_code_pkg::NB,  // block columns
   parameter  int W_CH = ldpc_pkg::W_CH,     // channel LLR width 2..8
+  parameter  int LPB  = 8,                  // int8 lanes per input beat: 8 or 16 (N4-11)
   localparam int D    = (P > 0 && Z % P == 0) ? Z / P : 1,
   localparam int HAW  = $clog2(2 * NB * D)  // LLR buffer address (two halves)
 ) (
@@ -38,7 +40,7 @@ module llr_load #(
   // beat stream (from axi_rd_eng)
   input  logic              in_valid_i,
   output logic              in_ready_o,
-  input  logic [63:0]       in_data_i,
+  input  logic [LPB*8-1:0]  in_data_i,
   // core LLR buffer write and credit
   input  logic              rel_i,          // pulse: the core released a half
   output logic              llr_we_o,
@@ -48,7 +50,7 @@ module llr_load #(
   output logic              sat_cw_o,       // with rdy_o: the codeword had an out-of-range byte
   output logic              range_ev_o      // pulse: the previous accepted beat had an out-of-range byte
 );
-  localparam int BPC = Z / 8;                         // beats per block column
+  localparam int BPC = Z / LPB;                       // beats per block column
   localparam int KBW = (BPC > 1) ? $clog2(BPC) : 1;
   localparam int CW  = (NB > 1) ? $clog2(NB) : 1;
   localparam int BW  = (D > 1) ? $clog2(D) : 1;
@@ -56,17 +58,18 @@ module llr_load #(
   localparam int ZW  = Z * W_CH;
 
   // ---- elaboration checks
-  if (Z < 8 || Z % 8 != 0) $error("llr_load: Z=%0d must be a multiple of 8", Z);
+  if (LPB != 8 && LPB != 16) $error("llr_load: LPB=%0d must be 8 or 16", LPB);
+  if (Z < 8 || Z % LPB != 0) $error("llr_load: Z=%0d must be a multiple of LPB=%0d", Z, LPB);
   if (P < 1 || Z % P != 0 || (P & (P - 1)) != 0) $error("llr_load: P=%0d must be a power of two dividing Z=%0d", P, Z);
   if (NB < 2) $error("llr_load: NB=%0d must be >= 2", NB);
   if (W_CH < 2 || W_CH > 8) $error("llr_load: W_CH=%0d must be 2..8", W_CH);
 
-  // ---- saturation of the 8 bytes of a beat
+  // ---- saturation of the LPB bytes of a beat
   localparam logic signed [7:0] PCH = 8'(CH);
   localparam logic signed [7:0] NCH = 8'(-CH);
-  logic [8*W_CH-1:0] bsat;
-  logic [7:0]        boor;
-  for (genvar i = 0; i < 8; i++) begin : g_sat
+  logic [LPB*W_CH-1:0] bsat;
+  logic [LPB-1:0]      boor;
+  for (genvar i = 0; i < LPB; i++) begin : g_sat
     logic signed [7:0] x;
     assign x       = in_data_i[8*i +: 8];
     assign boor[i] = (x > PCH) || (x < NCH);
@@ -91,7 +94,7 @@ module llr_load #(
   logic [ZW-1:0] col_q, col_d;
   always_comb begin
     col_d = col_q;
-    col_d[32'(kb_q) * 8 * W_CH +: 8 * W_CH] = bsat;
+    col_d[32'(kb_q) * LPB * W_CH +: LPB * W_CH] = bsat;
   end
   always_ff @(posedge clk)
     if (in_hs) col_q <= col_d;
@@ -120,7 +123,7 @@ module llr_load #(
       wb_q       <= '0;
       range_ev_o <= 1'b0;
     end else begin
-      range_ev_o <= in_hs && (boor != 8'd0);
+      range_ev_o <= in_hs && (boor != '0);
       free_q     <= free_q + (rel_i ? 2'd1 : 2'd0) - (claim ? 2'd1 : 2'd0);
       if (in_hs) begin
         kb_q <= col_last ? '0 : kb_q + KBW'(1);
@@ -131,7 +134,7 @@ module llr_load #(
           sat_q <= 1'b0;
         end else begin
           own_q <= 1'b1;
-          sat_q <= sat_q || (boor != 8'd0);
+          sat_q <= sat_q || (boor != '0);
         end
       end
       if (in_hs && col_last) begin
@@ -145,7 +148,7 @@ module llr_load #(
     if (in_hs && col_last) begin
       wbase_q <= HAW'(32'(h_q) * NB * D + 32'(c_q) * D);
       wlast_q <= cw_last;
-      if (cw_last) satcw_q <= sat_q || (boor != 8'd0);
+      if (cw_last) satcw_q <= sat_q || (boor != '0);
     end
 
   assign llr_we_o    = wv_q;

@@ -14,6 +14,7 @@
 #include <string.h>
 #include "svdpi.h"
 #include "gapi.h"
+#include "llr.h"
 
 /* ---------------------------------------------------------------- helpers */
 static char *slurp(const char *path)
@@ -302,4 +303,15 @@ int gd_frame(void *g, void *h, unsigned long long seed, unsigned long long strea
   }
   free(pu); free(pc); free(pq); free(pl);
   return r;
+}
+
+/* ---------------------------------------------------------------- channel tables (N4-11, IP2 llr_gen) */
+int gd_ch_info(void *h, int what) { return g_ch_info(h, what); }
+int gd_ch_reg(void *h, int q) { return (q < 0 || q > 63) ? -1 : g_ch_reg(h, q); }
+int gd_ch_llr(void *h, int q) { return (q < 0 || q > 63) ? -128 : g_ch_llr(h, q); }
+/* int8 LLR of read region r (llrlut_t.lut[r], numeric.md 5); -128 outside 0..nreg-1 */
+int gd_ch_lut(void *h, int r)
+{
+  const llrlut_t *L = g_ch_lut(h);
+  return (r < 0 || r >= g_ch_info(h, G_NREG)) ? -128 : L->lut[r];
 }

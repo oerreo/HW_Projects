@@ -298,11 +298,11 @@ CODE=model/code/qc_m128.txt ORD=docs/spec/ip1calc.txt <작업 디렉토리>/t > 
 ### 8.1 레지스터 맵 (AXI4-Lite, 32 bit, 공용 틀은 llm-pim-soc `arch.md` 7.2)
 | offset | 이름 | 접근 | reset | 내용 |
 |---|---|---|---|---|
-| 0x00 | ID | R | 0x4C440001 | [31:16] 0x4C44("LD"), [15:0] 버전 1 |
-| 0x04 | CONFIG | R | | [7:0] FCLK_MHZ, [11:8] W_CH, [15:12] W_M, [19:16] W_A, [23:20] log2 Z, [27:24] log2 P, [28] AUPD, [29] ET-A 구현 여부 |
+| 0x00 | ID | R | 0x4C440002 | [31:16] 0x4C44("LD"), [15:0] 버전(1, N4-11부터 2: 입력 형식과 LLR 표, 8.7) |
+| 0x04 | CONFIG | R | | [7:0] FCLK_MHZ, [11:8] W_CH, [15:12] W_M, [19:16] W_A, [23:20] log2 Z, [27:24] log2 P, [28] AUPD, [29] ET-A 구현 여부, [30] 입력 형식 1, 2 구현(N4-11) |
 | 0x08 | CTRL | W | | bit0 start, [7:4] op(1 = DECODE, DDR batch. 2 = FER loop 예약, 지금은 BAD_OP). 읽으면 0 |
 | 0x0C | STATUS | R | 0 | bit0 busy, bit1 done_sticky, bit2 err_any |
-| 0x10 | ERR | R/W1C | 0 | bit0 START_BUSY, bit1 BAD_OP, bit2 BAD_DESC, bit3 MISALIGN, bit4 RD_RESP, bit5 WR_RESP, bit6 LLR_RANGE |
+| 0x10 | ERR | R/W1C | 0 | bit0 START_BUSY, bit1 BAD_OP, bit2 BAD_DESC, bit3 MISALIGN, bit4 RD_RESP, bit5 WR_RESP, bit6 LLR_RANGE(범위 밖 int8 입력 또는 범위 밖 LUT 쓰기), bit7 LUT_BUSY(N4-11: busy 중 LUT 쓰기, 무시됨) |
 | 0x14 | CYCLES | R | 0 | 마지막 call의 cycle 수 [31:0] |
 | 0x18 | RD_STALL | R | 0 | core가 다음 codeword를 시작할 수 있는데 LLR 반쪽이 준비되지 않은 cycle 수(입력 한계) |
 | 0x1C | WR_STALL | R | 0 | core의 쓰기가 hard RAM 반쪽 해제(출력)를 기다린 cycle 수 |
@@ -310,12 +310,12 @@ CODE=model/code/qc_m128.txt ORD=docs/spec/ip1calc.txt <작업 디렉토리>/t > 
 | 0x24 | CODE_ID | R | | [7:0] MB, [15:8] NB, [20:16] NMS_NUM |
 | 0x28 | CODE_HASH | R | | shift 표(mb x nb 원소, int16 little-endian)의 FNV-1a 32. ARM이 같은 표를 쓰는지 확인 |
 | 0x2C | CYCLES_HI | R | 0 | CYCLES [63:32] |
-| 0x40 | IN_ADDR | RW | 0 | LLR 시작(8 B 정렬) |
+| 0x40 | IN_ADDR | RW | 0 | 입력 시작(8 B 정렬). 형식은 FLAGS.fmt |
 | 0x44 | OUT_ADDR | RW | 0 | hard 시작(8 B 정렬, `out_en`일 때) |
 | 0x48 | STAT_ADDR | RW | 0 | 상태 레코드 시작(8 B 정렬, `stat_en`일 때) |
 | 0x4C | NCW | RW | 0 | 32 bit 그대로 저장. 유효 1..65535 |
 | 0x50 | ITER_MAX | RW | 20 | 32 bit 그대로 저장(N4-8: NCW와 같은 이유로 64, 65가 0, 1로 aliasing되지 않게). 유효 1..63, core에는 [5:0] |
-| 0x54 | FLAGS | RW | 0x0D | [1:0] et(0 none, 1 ET-A, 2 ET-B, 3 = BAD_DESC), [2] out_en, [3] stat_en, [4] out_info(1이면 정보 비트 1024 B만). [31:5]는 저장하지 않고 0을 읽음(N4-8) |
+| 0x54 | FLAGS | RW | 0x0D | [1:0] et(0 none, 1 ET-A, 2 ET-B, 3 = BAD_DESC), [2] out_en, [3] stat_en, [4] out_info(1이면 정보 비트 1024 B만), [6:5] fmt(입력 형식, N4-11: 0 int8 LLR, 1 read region 4 bit x 16, 2 grid region 6 bit x 10, 3 = BAD_DESC). [31:7]은 저장하지 않고 0을 읽음 |
 | 0x58 | HCHG_TH | RW | 4096 | 의심 계수 문턱(32 bit). call 시작(s)에 latch한 값으로 NSUSP를 센다(N4-8) |
 | 0x60 | LAST_ST0 | R | 0 | 마지막 codeword의 상태 word 0(8.3) |
 | 0x64 | LAST_ST1 | R | 0 | 상태 word 1 |
@@ -325,12 +325,13 @@ CODE=model/code/qc_m128.txt ORD=docs/spec/ip1calc.txt <작업 디렉토리>/t > 
 | 0x74 | NCW_DONE | R | 0 | 끝난 codeword 수(진행 표시) |
 | 0x78 | NSUSP | R | 0 | ok = 1이면서 hchg ≥ HCHG_TH인 codeword 수(시험 모드의 undetected 의심 계수) |
 | 0x7C | SUM_HCHG | R | 0 | hchg 합(32 bit 포화) |
+| 0x100 + 4 i | LUT[i] | RW | 0 | i = 0..63, N4-11: 입력 형식 1, 2의 LLR 표(W_CH bit). 쓰기는 [7:0]을 int8로 받아 golden 포화(`g_llr_sat`)해 저장, 범위 밖이면 ERR.LLR_RANGE. 읽기는 부호 확장. busy 중 쓰기는 무시하고 ERR.LUT_BUSY(`ip2_arch.md` 3) |
 - 정의되지 않은 주소는 0을 읽고 쓰기는 무시, 주소 [1:0]과 WSTRB 무시, 응답 OKAY(`axil_slave`, llm-pim-soc와 같음). NCW를 32 bit 그대로 두는 이유는 llm-pim-soc `gemv_acc.md` 2절(필드 절단 aliasing 방지)과 같다.
 - undetected 관측: IP는 보낸 codeword를 모르므로 정확한 undetected는 ARM(DDR batch에서 golden과 비교)이나 FER loop의 비교기(IP5 단계)가 센다. IP 안에서는 golden과 bit-exact인 `hchg`(붕괴는 정보 비트 8,192개가 뒤집혀 hchg가 8,192 이상, `n2b_results.md` 1.4)를 상태에 싣고 문턱 계수 `NSUSP`를 둔다(열린 결정 O9).
 
 ### 8.2 호출 규칙 (llm-pim-soc `gemv_acc.md` 3절과 같은 틀)
 - CTRL 쓰기 cycle s. idle에서 start = 1, op = 1이면 descriptor latch, done_sticky clear, CYCLES/RD_STALL/WR_STALL/결과 레지스터 0, busy. 검사는 s + 1 .. v(`C_CHK` = 2 [계획]: 상수 곱 `NCW · 9216 = (NCW << 13) + (NCW << 10)` 등과 32 bit 덧셈/비교를 레지스터 한 단으로).
-- BAD_DESC: NCW 0 또는 > 65535, ITER_MAX 0 또는 > 63, et = 3, 버퍼가 2^32를 넘음(`IN_ADDR + 9216 NCW`, `out_en`이면 `OUT_ADDR + OB · NCW`(OB 1152 또는 1024), `stat_en`이면 `STAT_ADDR + 8 NCW`). MISALIGN: 쓰이는 주소의 [2:0] ≠ 0. 판정 v에서 오류면 시작하지 않는다(CYCLES = C_CHK).
+- BAD_DESC: NCW 0 또는 > 65535, ITER_MAX 0 또는 > 63, et = 3, fmt = 3(N4-11), 버퍼가 2^32를 넘음(`IN_ADDR + N_B(fmt) NCW`, N_B = 9216 / 4608 / 7376(fmt 0/1/2, m128, 8.7), `out_en`이면 `OUT_ADDR + OB · NCW`(OB 1152 또는 1024), `stat_en`이면 `STAT_ADDR + 8 NCW`). MISALIGN: 쓰이는 주소의 [2:0] ≠ 0. 판정 v에서 오류면 시작하지 않는다(CYCLES = C_CHK).
 - out_en = stat_en = 0도 허용한다(결과 레지스터만, 쓰기 트래픽 없는 throughput 측정).
 - 종료 e: NCW개 codeword가 모두 판정되고, 켜진 출력의 마지막 B handshake가 끝난 첫 cycle. CYCLES = e − s(64 bit). done_sticky와 OPS는 e + 1부터.
 - busy 중 start는 START_BUSY. 잘못된 op는 BAD_OP만(아무것도 바꾸지 않음).
@@ -339,7 +340,7 @@ CODE=model/code/qc_m128.txt ORD=docs/spec/ip1calc.txt <작업 디렉토리>/t > 
 ### 8.3 DDR 형식
 | 버퍼 | 배치 | 정렬과 길이 |
 |---|---|---|
-| 입력 | codeword k = `IN_ADDR + 9216 k`, byte j = 변수 j의 LLR(int8). 유효 범위 `|x| ≤ 2^(W_CH−1) − 1 = 31` | 1,152 beat/codeword. 하나의 read 명령(`9216 NCW` B)으로 batch 전체를 연속으로 읽는다(engine이 4 KiB/16 beat로 분할) |
+| 입력 | fmt 0: codeword k = `IN_ADDR + 9216 k`, byte j = 변수 j의 LLR(int8). 유효 범위 `|x| ≤ 2^(W_CH−1) − 1 = 31`. fmt 1, 2(N4-11): `IN_ADDR + N_B k`, 셀 index를 beat당 16개(4 bit) / 10개(6 bit), `ip2_arch.md` 2 | fmt 0 1,152 beat/codeword(fmt 1 576, fmt 2 922). 하나의 read 명령(`9216 NCW` B)으로 batch 전체를 연속으로 읽는다(engine이 4 KiB/16 beat로 분할) |
 | 출력 hard | codeword k = `OUT_ADDR + 1152 k`(out_info면 1024 k), codeword bit j = byte j/8의 bit j%8(LSB 먼저), little-endian 64 bit beat | 144 beat(또는 128 beat)/codeword, codeword마다 write 명령 1개 |
 | 상태 | `STAT_ADDR + 8 k`: word 0 = [5:0] iters_used, [6] ok, [7] llr_sat(이 codeword의 입력이 포화됨), [26:16] nunsat(0..1024); word 1 = [23:0] hchg | 1 beat/codeword, write 명령 1개 |
 - 출력 hard의 codeword 간격(stride) OS는 image 길이 OB를 8 B의 배수로 올린 값이다(write 명령의 주소는 8 B 정렬이어야 함). m128(1,152 / 1,024)과 s32(288 / 256)는 OS = OB이고, 축소 code t8(OB 12)만 OS = 16이다. 버퍼 길이 검사(8.1 BAD_DESC)도 OS · NCW로 한다(N4-7에서 확인, `out_pack`).
@@ -371,6 +372,14 @@ CODE=model/code/qc_m128.txt ORD=docs/spec/ip1calc.txt <작업 디렉토리>/t > 
 - **llr_sat bit FIFO** (`sync_fifo` W 1, `SATF_D` 4): `llr_load` `rdy_o`에서 `sat_cw_o`를 넣고 core `cw_done_o`에서 뺀다(같은 codeword 순서). 항목은 codeword의 rdy부터 cw_done까지 산다. `llr_load`의 미해제 반쪽은 credit으로 2개 이하이고, codeword k + 1의 반쪽 해제(iteration 1의 마지막 읽기 다음 cycle)는 k의 cw_done 뒤다(k + 1의 iteration-1 쓰기는 k의 최종 판정을 기다리고(R5), 둘째 이후 unit의 마지막 읽기는 앞 unit의 P2 load를 기다림(R4); cw_done = 판정 + MB + 5 − ET_LAT). 그래서 동시에 3개(k, k + 1, k + 2)까지 [RTL 규칙에서 유도]. `sync_fifo`는 가득 찬 상태에서 같은 cycle pop이 있어도 push를 받지 않으므로 여유 1을 더해 4. top TB의 최대 level은 46 run 중 44개에서 3, NCW가 작은 2개에서 1이었다 [측정, 회귀 2026-12-02]. overflow/underflow는 시뮬레이션 검사 `TOP_SATF`.
 - **engine 설정**: `cfg_burst_i`/`cfg_outs_i` = 0(MAX_BURST 16, OUTS 4). engine의 `err_clr_i` = start. descriptor 검사로 engine이 거절할 명령은 생기지 않는다(시뮬레이션 검사 `TOP_ENGCMD`).
 - **codeword당 cycle [측정, Questa, top TB +MEAS, AXI stall 없음, NCW 16, cw_done 간격]**: m128(P 128): 오류 없음 ET-A(N 1) 1,152(입력 한계 1,152 beat, 9.2), ET-A N 5 1,420(= 276 · 5 + 40), ET-A 상한 5 정지 1,380(= 276 · 5), 정지 없음 상한 4 1,152(입력 한계). s32(P 32 = Z): ET-A N 1 316(= 276 + 40), N 5 1,420, ET-A 상한 5 1,380, 정지 없음 상한 4 1,095(= 273 · 4 + 3: ET 끔에서는 iteration당 273이고 codeword 경계의 판정 대기 3, 6.5의 식은 ET 켬의 값이라 적용 범위 밖). 6.5의 식은 decoder가 한계일 때의 간격과 같고, 입력(1,152 beat/codeword)이 더 느리면 입력 간격이 된다.
+
+### 8.7 입력 형식과 LLR 표 (N4-11, IP2 `llr_gen`, 2026-12-04)
+- 결정과 근거의 원본은 `ip2_arch.md`. 여기에는 IP1 쪽 변경만 적는다.
+- 읽기 경로: `axi_rd_eng` → `llr_gen`(형식별 unpack + LLR 표 + gearbox, LPB lane int8 beat) → `llr_load`(`LPB` = Z가 16의 배수면 16, 아니면 8) → core. 형식 0도 `llr_gen`을 지난다(1 cycle 지연, throughput 그대로).
+- 레지스터: ID 버전 2, CONFIG[30], FLAGS[6:5] fmt, ERR[7] LUT_BUSY, LUT 창 0x100..0x1FC(8.1 표). `ADDR_W` ≥ 9.
+- 길이 검사와 read 명령 길이: `N_B(fmt) · NCW`, N_B(0) = N, N_B(1) = 8 ceil(N / 16), N_B(2) = 8 ceil(N / 10)(m128 9,216 / 4,608 / 7,376, s32 2,304 / 1,152 / 1,848, t8 96 / 48 / 80) [계산]. 상수 곱 3개를 s + 1에 계산하고 latch된 fmt로 고른다.
+- 상태 bit `llr_sat`과 ERR.LLR_RANGE: 형식 1, 2의 LLR은 표 값이고 표는 저장할 때 포화되므로 `llr_load`에서 포화가 생기지 않는다(`llr_sat` = 0). 범위 밖 표 쓰기는 쓰는 시점에 ERR.LLR_RANGE를 세운다.
+- 입력 한계(m128, AXI 1 beat/cycle) [계산]: fmt 0 1,152, fmt 1 576, fmt 2 922 cycle/codeword. 측정은 top TB `+MEAS`(`ip2_arch.md` 9).
 
 ## 9. 자원과 성능
 

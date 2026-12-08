@@ -5,15 +5,16 @@
 //
 // Input: the register access interface of axil_slave (one write and one read strobe per cycle, both from
 // flip-flops). Every register action happens in the cycle of the strobe; a read in the same cycle as a write
-// returns the state before that write. Registers are in the first 256 bytes; address bits [1:0] are ignored.
+// returns the state before that write. Registers are in the first 256 bytes, the LLR table (IP2, N4-11,
+// ip2_arch.md 3, 6) in the next 256; address bits [1:0] are ignored.
 //
-//   0x00 ID         R      0x4C44_0001 ("LD", version 1)
+//   0x00 ID         R      0x4C44_0002 ("LD", version 2: input formats and LLR table, N4-11)
 //   0x04 CONFIG     R      [7:0] FCLK_MHZ, [11:8] W_CH, [15:12] W_M, [19:16] W_A, [23:20] log2 Z, [27:24] log2 P,
-//                          [28] AUPD, [29] ET-A implemented (1)
+//                          [28] AUPD, [29] ET-A implemented (1), [30] input formats 1, 2 (llr_gen) implemented (1)
 //   0x08 CTRL       W      bit0 start, [7:4] op (1 = DECODE; 2 FER loop reserved = BAD_OP); reads 0
 //   0x0C STATUS     R      bit0 busy (check or call), bit1 done_sticky, bit2 err_any (ERR != 0)
 //   0x10 ERR        R/W1C  bit0 START_BUSY, bit1 BAD_OP, bit2 BAD_DESC, bit3 MISALIGN, bit4 RD_RESP, bit5 WR_RESP,
-//                          bit6 LLR_RANGE
+//                          bit6 LLR_RANGE, bit7 LUT_BUSY (N4-11)
 //   0x14 CYCLES     R      cycles of the last accepted call [31:0] (CTRL write s .. end e, check included)
 //   0x18 RD_STALL   R      cycles of the last call in which the core could start a codeword but no LLR half was
 //                          loaded (rd_stall_ev_i)
@@ -28,8 +29,9 @@
 //   0x4C NCW        RW     32 bits as written; legal 1..65535
 //   0x50 ITER_MAX   RW     32 bits as written (reset 20); legal 1..63 (stored whole, like NCW, so that 64 or 65
 //                          is rejected instead of aliasing to 0 or 1)
-//   0x54 FLAGS      RW     [1:0] et (0 none, 1 ET-A, 2 ET-B, 3 = BAD_DESC), [2] out_en, [3] stat_en, [4] out_info;
-//                          [31:5] read 0 (reset 0x0D)
+//   0x54 FLAGS      RW     [1:0] et (0 none, 1 ET-A, 2 ET-B, 3 = BAD_DESC), [2] out_en, [3] stat_en, [4] out_info,
+//                          [6:5] fmt (input format: 0 int8 LLR, 1 read region 4 bit x 16, 2 grid region 6 bit x 10,
+//                          3 = BAD_DESC, N4-11); [31:7] read 0 (reset 0x0D)
 //   0x58 HCHG_TH    RW     32 bits (reset 4096)
 //   0x60 LAST_ST0   R      status word 0 of the last finished codeword of the call (8.3)
 //   0x64 LAST_ST1   R      status word 1
@@ -39,6 +41,11 @@
 //   0x74 NCW_DONE   R      finished codewords (progress)
 //   0x78 NSUSP      R      codewords with ok = 1 and hchg >= HCHG_TH (HCHG_TH latched at the call start)
 //   0x7C SUM_HCHG   R      sum of hchg, saturating at 2^32 - 1
+//   0x100 + 4 i     RW     LUT[i], i = 0..63 (N4-11): W_CH-bit LLR of input index i (fmt 1: read region, fmt 2: grid
+//   (LUT[i])               region). A write takes wr_data[7:0] as int8 x and stores the golden saturation
+//                          sat(x, 2^(W_CH-1) - 1) (g_llr_sat: -2^(W_CH-1) is out of range too); an out-of-range x
+//                          sets ERR.LLR_RANGE. Reads return the entry sign-extended to 32 bits. A LUT write while not
+//                          idle (check or call running, except the call_end_i cycle) is ignored and sets ERR.LUT_BUSY.
 //   other                  read 0, write ignored
 //
 // Call state (8.2). A CTRL write with start = 1 and op = 1 in cycle s while idle is accepted: the descriptor
@@ -46,9 +53,10 @@
 // CYCLES, RD_STALL, WR_STALL and the result registers (0x60..0x7C) are cleared, STATUS.busy = 1 from s + 1.
 // Check s + 1 .. v, v = s + C_CHK: in s + 1 the constant products (shift-add, no multiplier) and the 33-bit end
 // addresses are computed from the latched values into one register stage; in v the verdict:
-//   BAD_DESC  NCW 0 or > 65535, ITER_MAX 0 or > 63, et = 3, a used buffer passing 2^32:
+//   BAD_DESC  NCW 0 or > 65535, ITER_MAX 0 or > 63, et = 3, fmt = 3, a used buffer passing 2^32:
 //             IN_ADDR + N_B * NCW, out_en: OUT_ADDR + OS * NCW, stat_en: STAT_ADDR + 8 * NCW
-//             (N_B = N bytes of input per codeword, OB = N / 8 or K / 8 (out_info), OS = OB rounded up to a
+//             (N_B = input bytes per codeword of the format: 8 * ceil(N / K), K = 8 / 16 / 10 cells per beat for
+//             fmt 0 / 1 / 2 (ip2_arch.md 2); OB = N / 8 or K / 8 (out_info), OS = OB rounded up to a
 //             multiple of 8: the output stride, ip1_arch.md 8.3)
 //   MISALIGN  IN_ADDR, OUT_ADDR (out_en), STAT_ADDR (stat_en) [2:0] != 0
 // Both are set independently in v (visible v + 1); then no start, STATUS.busy = 0 from v + 1, no done,
@@ -60,24 +68,25 @@
 // end cycle): START_BUSY, ignored (also BAD_OP if op != 1). CTRL write with start = 0 while busy: no effect.
 // ERR: W1C; a set wins over a clear of the same bit in the same cycle. RD_RESP / WR_RESP / LLR_RANGE are set by
 // their event inputs (one AXI read beat with RRESP[1], one B with BRESP[1], one accepted LLR beat with an
-// out-of-range byte).
+// out-of-range byte); LLR_RANGE also by an accepted LUT write of an out-of-range value, LUT_BUSY by an ignored LUT
+// write.
 // Counters: CYCLES (64 bit), RD_STALL, WR_STALL count the cycles s + 1 .. e (check and call; the stall counters
 // only with their event), so CYCLES = e - s. RD_STALL and WR_STALL wrap at 2^32, CYCLES at 2^64. OPS counts call
 // ends (visible e + 1, as done_sticky). Results at every cw_done_i (st_*_i of that codeword): LAST_ST0 / 1,
 // SUM_ITERS (+= iters), NFAIL (+= !ok), MAX_ITERS (max), NCW_DONE (+1), NSUSP (+= ok && hchg >= HCHG_TH),
 // SUM_HCHG (+= hchg, saturating).
-// Reset: all registers 0 except ITER_MAX (20), FLAGS (0x0D), HCHG_TH (4096); ID, CONFIG, CODE_ID, CODE_HASH are
+// Reset: all registers 0 (LUT included) except ITER_MAX (20), FLAGS (0x0D), HCHG_TH (4096); ID, CONFIG, CODE_ID, CODE_HASH are
 // constants. The latched op_* outputs and the check stage are datapath registers (loaded at s / s + 1, used
 // only while the check or the call runs).
 // Simulation-only checks (tag first): CSR_END call_end_i while no call runs, CSR_CW cw_done_i while no call runs.
 module ldpc_dec_csr
   import ldpc_code_pkg::*;
 #(
-  parameter  int ADDR_W   = 12,                 // AXI4-Lite byte address width 8..32
+  parameter  int ADDR_W   = 12,                 // AXI4-Lite byte address width 9..32 (LUT window at 0x100)
   parameter  int FCLK_MHZ = 100,                // CONFIG only, 1..255
   parameter  int C_CHK    = 2,                  // descriptor check cycles s + 1 .. s + C_CHK, 2..15
   parameter  int P        = ldpc_code_pkg::Z,   // CONFIG only (lanes)
-  parameter  int W_CH     = ldpc_pkg::W_CH,     // CONFIG only
+  parameter  int W_CH     = ldpc_pkg::W_CH,     // CONFIG and LUT entry width
   parameter  int W_M      = ldpc_pkg::W_M,      // CONFIG only
   parameter  int W_A      = ldpc_pkg::W_A,      // CONFIG only
   parameter  int NMS_NUM  = ldpc_pkg::NMS_NUM,  // CODE_ID only
@@ -110,7 +119,9 @@ module ldpc_dec_csr
   output logic                op_out_en_o,
   output logic                op_stat_en_o,
   output logic                op_out_info_o,
-  output logic [31:0]         op_in_bytes_o,    // N_B * NCW, valid from s + 2 (so at start_o)
+  output logic [1:0]          op_fmt_o,         // input format (N4-11)
+  output logic [31:0]         op_in_bytes_o,    // N_B(fmt) * NCW, valid from s + 2 (so at start_o)
+  output logic [64*W_CH-1:0]  lut_o,            // LLR table, entry i = [i*W_CH +: W_CH] (N4-11)
   // events of the current cycle
   input  logic                cw_done_i,        // a codeword finished (core order) with its status:
   input  logic [ITER_W-1:0]   st_iters_i,
@@ -124,24 +135,28 @@ module ldpc_dec_csr
   input  logic                rd_stall_ev_i,
   input  logic                wr_stall_ev_i
 );
-  if (ADDR_W < 8 || ADDR_W > 32) $error("ldpc_dec_csr: ADDR_W=%0d must be 8..32", ADDR_W);
+  if (ADDR_W < 9 || ADDR_W > 32) $error("ldpc_dec_csr: ADDR_W=%0d must be 9..32", ADDR_W);
   if (FCLK_MHZ < 1 || FCLK_MHZ > 255) $error("ldpc_dec_csr: FCLK_MHZ=%0d must be 1..255", FCLK_MHZ);
   if (C_CHK < 2 || C_CHK > 15) $error("ldpc_dec_csr: C_CHK=%0d must be 2..15", C_CHK);
   if (P < 1 || P > Z || (P & (P - 1)) != 0) $error("ldpc_dec_csr: P=%0d must be a power of two <= Z=%0d", P, Z);
   if (NB > 255 || MB > 255 || NMS_NUM < 1 || NMS_NUM > 31)
     $error("ldpc_dec_csr: MB=%0d, NB=%0d, NMS_NUM=%0d do not fit CODE_ID", MB, NB, NMS_NUM);
   if (W_CH > 15 || W_M > 15 || W_A > 15) $error("ldpc_dec_csr: widths do not fit CONFIG");
+  if (W_CH < 2 || W_CH > 8) $error("ldpc_dec_csr: W_CH=%0d must be 2..8 (LUT)", W_CH);
   if (N % 8 != 0) $error("ldpc_dec_csr: N=%0d must be a multiple of 8", N);
 
   // ---- constants
-  localparam int          N_B   = N;                         // input bytes per codeword (one int8 per variable)
+  localparam int          N_B0  = N;                         // input bytes per codeword, fmt 0 (int8 per variable)
+  localparam int          N_B1  = (N + 15) / 16 * 8;         // fmt 1: 16 cells per beat
+  localparam int          N_B2  = (N + 9) / 10 * 8;          // fmt 2: 10 cells per beat
   localparam int          OS_F  = (N / 8 + 7) / 8 * 8;       // output stride, full image (OB = N / 8)
   localparam int          OS_I  = (K / 8 + 7) / 8 * 8;       // output stride, information bits (OB = K / 8)
-  localparam logic [31:0] ID_VAL     = 32'h4C44_0001;
-  localparam logic [31:0] CONFIG_VAL = {2'b00, 1'b1, AUPD, 4'($clog2(P)), 4'(LZ), 4'(W_A), 4'(W_M), 4'(W_CH),
+  localparam logic [31:0] ID_VAL     = 32'h4C44_0002;
+  localparam logic [31:0] CONFIG_VAL = {2'b01, 1'b1, AUPD, 4'($clog2(P)), 4'(LZ), 4'(W_A), 4'(W_M), 4'(W_CH),
                                         8'(FCLK_MHZ)};
   localparam logic [31:0] CODE_ID_VAL = {11'd0, 5'(NMS_NUM), 8'(NB), 8'(MB)};
-  localparam int          ERR_W = 7;
+  localparam int          ERR_W = 8;
+  localparam int          LCH   = (1 << (W_CH - 1)) - 1;       // largest LUT magnitude
   localparam int          CC_W  = $clog2(C_CHK + 1);
 
   // x * k for a constant k as a sum of shifted copies of x (no runtime multiplier, ip1_arch.md 9.1)
@@ -160,22 +175,24 @@ module ldpc_dec_csr
                          R_LST1 = 6'h19, R_SUMIT = 6'h1A, R_NFAIL = 6'h1B, R_MAXIT = 6'h1C, R_NDONE = 6'h1D,
                          R_NSUSP = 6'h1E, R_SUMH = 6'h1F;
   localparam int E_START_BUSY = 0, E_BAD_OP = 1, E_BAD_DESC = 2, E_MISALIGN = 3, E_RD_RESP = 4, E_WR_RESP = 5,
-                 E_LLR_RANGE = 6;
+                 E_LLR_RANGE = 6, E_LUT_BUSY = 7;
 
   // ---------------- decode ----------------
-  logic        wr_hit, rd_hit;
+  logic        wr_hit, rd_hit, lut_wr, lut_rd;
   logic [5:0]  wr_w, rd_w;
   logic [31:0] wr_a32, rd_a32;
   assign wr_a32 = 32'(wr_addr_i);
   assign rd_a32 = 32'(rd_addr_i);
   assign wr_hit = wr_en_i && (wr_a32[31:8] == 24'd0);
   assign rd_hit = rd_a32[31:8] == 24'd0;
+  assign lut_wr = wr_en_i && (wr_a32[31:8] == 24'd1);
+  assign lut_rd = rd_a32[31:8] == 24'd1;
   assign wr_w   = wr_a32[7:2];
   assign rd_w   = rd_a32[7:2];
 
   // ---------------- descriptor registers ----------------
   logic [31:0] in_r, out_r, stat_r, ncw_r, itmax_r, hth_r;
-  logic [4:0]  flags_r;
+  logic [6:0]  flags_r;
 
   always_ff @(posedge clk or negedge rst_n)
     if (!rst_n) begin
@@ -184,7 +201,7 @@ module ldpc_dec_csr
       stat_r  <= '0;
       ncw_r   <= '0;
       itmax_r <= 32'(ldpc_pkg::ITER_MAX_DEF);
-      flags_r <= 5'h0D;
+      flags_r <= 7'h0D;
       hth_r   <= 32'd4096;
     end else if (wr_hit) begin
       case (wr_w)
@@ -193,7 +210,7 @@ module ldpc_dec_csr
         R_STAT:  stat_r  <= wr_data_i;
         R_NCW:   ncw_r   <= wr_data_i;
         R_ITMAX: itmax_r <= wr_data_i;
-        R_FLAGS: flags_r <= wr_data_i[4:0];
+        R_FLAGS: flags_r <= wr_data_i[6:0];
         R_HTH:   hth_r   <= wr_data_i;
         default: ;
       endcase
@@ -216,11 +233,37 @@ module ldpc_dec_csr
   assign busy_o    = busy_q;
   assign done_sticky_o = done_q;
 
+  // ---------------- LLR table (N4-11, ip2_arch.md 3): saturating write while idle ----------------
+  localparam logic signed [7:0] PCH = 8'(LCH);
+  localparam logic signed [7:0] NCH = 8'(-LCH);
+  logic [W_CH-1:0]   lut_q [64];
+  logic signed [7:0] lut_x;
+  logic [W_CH-1:0]   lut_w;
+  logic              lut_oor;
+  assign lut_x   = wr_data_i[7:0];
+  assign lut_oor = (lut_x > PCH) || (lut_x < NCH);
+  assign lut_w   = (lut_x > PCH) ? PCH[W_CH-1:0] : (lut_x < NCH) ? NCH[W_CH-1:0] : lut_x[W_CH-1:0];
+  always_ff @(posedge clk or negedge rst_n)
+    if (!rst_n) begin
+      for (int i = 0; i < 64; i++) lut_q[i] <= '0;
+    end else if (lut_wr && idle) lut_q[wr_w] <= lut_w;
+  for (genvar i = 0; i < 64; i++) begin : g_lut
+    assign lut_o[i*W_CH +: W_CH] = lut_q[i];
+  end
+
   // ---------------- latched descriptor (from s + 1) and check stage (from s + 2) ----------------
   logic [31:0] ncw_l, itmax_l, hth_l;
-  logic [4:0]  flags_l;
+  logic [6:0]  flags_l;
   logic [32:0] in_end_q, out_end_q, stat_end_q;
   logic        rng_ok_q;
+
+  logic [47:0] in_prod;
+  always_comb
+    case (flags_l[6:5])
+      2'd1:    in_prod = cmul(ncw_l[15:0], N_B1);
+      2'd2:    in_prod = cmul(ncw_l[15:0], N_B2);
+      default: in_prod = cmul(ncw_l[15:0], N_B0);
+    endcase
 
   always_ff @(posedge clk) begin
     if (acc) begin
@@ -233,12 +276,12 @@ module ldpc_dec_csr
       hth_l          <= hth_r;
     end
     if (stage) begin
-      in_end_q   <= {1'b0, op_in_addr_o} + 33'(cmul(ncw_l[15:0], N_B));
+      in_end_q   <= {1'b0, op_in_addr_o} + 33'(in_prod);
       out_end_q  <= {1'b0, op_out_addr_o} + 33'(flags_l[4] ? cmul(ncw_l[15:0], OS_I) : cmul(ncw_l[15:0], OS_F));
       stat_end_q <= {1'b0, op_stat_addr_o} + {14'd0, ncw_l[15:0], 3'b000};
       rng_ok_q   <= (ncw_l != 32'd0) && (ncw_l <= 32'd65535) && (itmax_l != 32'd0) && (itmax_l <= 32'd63) &&
-                    (flags_l[1:0] != 2'd3);
-      op_in_bytes_o <= 32'(cmul(ncw_l[15:0], N_B));
+                    (flags_l[1:0] != 2'd3) && (flags_l[6:5] != 2'd3);
+      op_in_bytes_o <= 32'(in_prod);
     end
   end
   assign op_ncw_o      = ncw_l[15:0];
@@ -247,6 +290,7 @@ module ldpc_dec_csr
   assign op_out_en_o   = flags_l[2];
   assign op_stat_en_o  = flags_l[3];
   assign op_out_info_o = flags_l[4];
+  assign op_fmt_o      = flags_l[6:5];
 
   // verdict (v): end address <= 2^32
   function automatic logic fits(input logic [32:0] e);
@@ -265,7 +309,8 @@ module ldpc_dec_csr
     err_set[E_MISALIGN]   = verdict && !al_ok;
     err_set[E_RD_RESP]    = rd_resp_ev_i;
     err_set[E_WR_RESP]    = wr_resp_ev_i;
-    err_set[E_LLR_RANGE]  = llr_range_ev_i;
+    err_set[E_LLR_RANGE]  = llr_range_ev_i || (lut_wr && idle && lut_oor);
+    err_set[E_LUT_BUSY]   = lut_wr && !idle;
   end
 
   // ---------------- state, ERR, counters, results ----------------
@@ -362,7 +407,7 @@ module ldpc_dec_csr
         R_STAT:    rd_data_o = stat_r;
         R_NCW:     rd_data_o = ncw_r;
         R_ITMAX:   rd_data_o = itmax_r;
-        R_FLAGS:   rd_data_o = {27'd0, flags_r};
+        R_FLAGS:   rd_data_o = {25'd0, flags_r};
         R_HTH:     rd_data_o = hth_r;
         R_LST0:    rd_data_o = lst0_q;
         R_LST1:    rd_data_o = lst1_q;
@@ -374,6 +419,8 @@ module ldpc_dec_csr
         R_SUMH:    rd_data_o = sumh_q;
         default:   rd_data_o = 32'd0;
       endcase
+    else if (lut_rd)
+      rd_data_o = 32'(signed'(lut_q[rd_w]));
   end
 
   logic unused_rd_en;

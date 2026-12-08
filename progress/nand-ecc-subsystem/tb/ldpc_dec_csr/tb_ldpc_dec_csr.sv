@@ -21,8 +21,13 @@
 // output is off, START_BUSY in the check and in the call, BAD_OP while idle, CTRL in the end cycle (start 0 and 1),
 // W1C against a set of the same bit, every ERR bit, NSUSP and NFAIL increments, SUM_HCHG saturation, CYCLES_HI and
 // the RD_STALL wrap (counters preset below 2^32 once by force / release in DUT and model: 2^32 cycles are not run).
+// N4-11 (ip2_arch.md 3, 6): FLAGS [6:5] fmt (fmt 3 = BAD_DESC, input length N_B(fmt) * NCW with N_B = 8 ceil(N / K),
+// K = 8 / 16 / 10), op_fmt_o, ID version 2, CONFIG[30], LLR table window 0x100 + 4 i (saturating int8 write while
+// idle, ERR.LLR_RANGE for an out-of-range value, ERR.LUT_BUSY and no change while not idle, sign-extended read),
+// lut_o compared every cycle. Coverage adds fmt 1 / 2 edges and length violations, fmt 3, LUT writes idle / busy /
+// out of range / in the call_end cycle, ERR bit 7.
 // Plusargs: +SEED +N_CYC (cycles) +PEND (call end per mille per busy cycle) +PCW (cw_done percent) +PWR (write
-// strobe percent) +PCTRL (percent of writes that go to CTRL).
+// strobe percent) +PCTRL (percent of writes that go to CTRL) +PLUT (percent of writes that go to the LLR table).
 `timescale 1ns / 1ps
 module tb_ldpc_dec_csr #(
   parameter int P     = ldpc_code_pkg::Z,
@@ -34,7 +39,9 @@ module tb_ldpc_dec_csr #(
 
   localparam int ADDR_W = 12;
   localparam longint unsigned TOP = 64'h1_0000_0000;
-  localparam longint unsigned N_B = N, OS_F = (N / 8 + 7) / 8 * 8, OS_I = (K / 8 + 7) / 8 * 8;
+  localparam longint unsigned N_B0 = N, N_B1 = (N + 15) / 16 * 8, N_B2 = (N + 9) / 10 * 8;
+  localparam longint unsigned OS_F = (N / 8 + 7) / 8 * 8, OS_I = (K / 8 + 7) / 8 * 8;
+  localparam int W_CH = ldpc_pkg::W_CH, LCH = (1 << (W_CH - 1)) - 1, A_LUT = 'h100;
   localparam int A_ID = 'h00, A_CONFIG = 'h04, A_CTRL = 'h08, A_STATUS = 'h0C, A_ERR = 'h10, A_CYCLES = 'h14,
                  A_RDST = 'h18, A_WRST = 'h1C, A_OPS = 'h20, A_CODEID = 'h24, A_HASH = 'h28, A_CYCHI = 'h2C,
                  A_IN = 'h40, A_OUT = 'h44, A_STAT = 'h48, A_NCW = 'h4C, A_ITMAX = 'h50, A_FLAGS = 'h54,
@@ -58,7 +65,8 @@ module tb_ldpc_dec_csr #(
   logic [31:0]       op_in, op_out, op_stat, op_inb;
   logic [15:0]       op_ncw;
   logic [5:0]        op_itmax;
-  logic [1:0]        op_et;
+  logic [1:0]        op_et, op_fmt;
+  logic [64*W_CH-1:0] lut_o;
 
   ldpc_dec_csr #(.ADDR_W(ADDR_W), .FCLK_MHZ(100), .C_CHK(C_CHK), .P(P)) dut (
     .clk, .rst_n,
@@ -67,7 +75,7 @@ module tb_ldpc_dec_csr #(
     .start_o, .busy_o, .done_sticky_o (dsticky_o), .call_end_i (call_end),
     .op_in_addr_o (op_in), .op_out_addr_o (op_out), .op_stat_addr_o (op_stat), .op_ncw_o (op_ncw),
     .op_iter_max_o (op_itmax), .op_et_o (op_et), .op_out_en_o (op_oe), .op_stat_en_o (op_se),
-    .op_out_info_o (op_oi), .op_in_bytes_o (op_inb),
+    .op_out_info_o (op_oi), .op_fmt_o (op_fmt), .op_in_bytes_o (op_inb), .lut_o (lut_o),
     .cw_done_i (cw_done), .st_iters_i (st_iters), .st_ok_i (st_ok), .st_nunsat_i (st_nunsat),
     .st_hchg_i (st_hchg), .st_sat_i (st_sat),
     .rd_resp_ev_i (rd_resp), .wr_resp_ev_i (wr_resp), .llr_range_ev_i (llr_range),
@@ -79,7 +87,8 @@ module tb_ldpc_dec_csr #(
   longint unsigned m_in, m_out, m_stat, m_ncw, m_itmax, m_hth, m_flags;
   bit              m_chk, m_busy, m_done;
   int              m_ccnt;
-  bit [6:0]        m_err;
+  bit [7:0]        m_err;
+  int              m_lut [64];
   longint unsigned m_cyc, m_rdst, m_wrst, m_ops, m_sumit, m_nfail, m_maxit, m_ndone, m_nsusp, m_sumh, m_lst0, m_lst1;
   // latched descriptor
   longint unsigned l_in, l_out, l_stat, l_ncw, l_itmax, l_hth, l_flags;
@@ -91,6 +100,15 @@ module tb_ldpc_dec_csr #(
     m_cyc = 0; m_rdst = 0; m_wrst = 0; m_ops = 0;
     m_sumit = 0; m_nfail = 0; m_maxit = 0; m_ndone = 0; m_nsusp = 0; m_sumh = 0; m_lst0 = 0; m_lst1 = 0;
     l_valid = 0;
+    foreach (m_lut[i]) m_lut[i] = 0;
+  endfunction
+
+  function automatic longint unsigned m_nb(longint unsigned fl);
+    case (fl[6:5])
+      1: return N_B1;
+      2: return N_B2;
+      default: return N_B0;
+    endcase
   endfunction
 
   function automatic longint unsigned m_os(longint unsigned fl);
@@ -105,13 +123,14 @@ module tb_ldpc_dec_csr #(
     if (l_ncw == 0 || l_ncw > 65535)                  begin bad = 1; cause |= 1; end
     if (l_itmax == 0 || l_itmax > 63)                 begin bad = 1; cause |= 2; end
     if (l_flags[1:0] == 3)                            begin bad = 1; cause |= 4; end
+    if (l_flags[6:5] == 3)                            begin bad = 1; cause |= 'h10000; end
     if (l_ncw <= 65535) begin
-      if (l_in + N_B * l_ncw > TOP)                   begin bad = 1; cause |= 8; end
+      if (l_in + m_nb(l_flags) * l_ncw > TOP)         begin bad = 1; cause |= 8; end
       if (oe && l_out + m_os(l_flags) * l_ncw > TOP)  begin bad = 1; cause |= 16; end
       if (se && l_stat + 8 * l_ncw > TOP)             begin bad = 1; cause |= 32; end
       if (!oe && l_out + m_os(l_flags) * l_ncw > TOP) cause |= 1024;   // ignored: output off
       if (!se && l_stat + 8 * l_ncw > TOP)            cause |= 2048;
-      if (l_in + N_B * l_ncw == TOP)                  cause |= 4096;   // exact edges accepted
+      if (l_in + m_nb(l_flags) * l_ncw == TOP)        cause |= 4096;   // exact edges accepted
       if (oe && l_out + m_os(l_flags) * l_ncw == TOP) cause |= 8192 << l_flags[4];
       if (se && l_stat + 8 * l_ncw == TOP)            cause |= 32768;
     end else if (l_ncw > 65535) begin
@@ -124,10 +143,11 @@ module tb_ldpc_dec_csr #(
   endfunction
 
   function automatic logic [31:0] m_read(int a);
-    if (a >= 256) return 0;
+    if (a >= 512) return 0;
+    if (a >= 256) return 32'(m_lut[(a >> 2) & 63]);
     case (a & 'hFC)
-      A_ID:     return 32'h4C44_0001;
-      A_CONFIG: return {2'b00, 1'b1, 1'(ldpc_pkg::AUPD), 4'($clog2(P)), 4'(LZ), 4'(ldpc_pkg::W_A), 4'(ldpc_pkg::W_M),
+      A_ID:     return 32'h4C44_0002;
+      A_CONFIG: return {2'b01, 1'b1, 1'(ldpc_pkg::AUPD), 4'($clog2(P)), 4'(LZ), 4'(ldpc_pkg::W_A), 4'(ldpc_pkg::W_M),
                         4'(ldpc_pkg::W_CH), 8'd100};
       A_STATUS: return {29'd0, m_err != 0, m_done, m_chk || m_busy};
       A_ERR:    return 32'(m_err);
@@ -160,7 +180,8 @@ module tb_ldpc_dec_csr #(
   // ---------------------------------------------------------------------------------------------
   // checkers and coverage
   // ---------------------------------------------------------------------------------------------
-  tb_checker c_rd = new("rd_data"), c_ctl = new("start_busy"), c_op = new("op_outputs"), c_cov = new("coverage");
+  tb_checker c_rd = new("rd_data"), c_ctl = new("start_busy"), c_op = new("op_outputs"), c_cov = new("coverage"),
+             c_lut = new("lut_o");
   int cov[string];
   function automatic void hit(string k);
     if (cov.exists(k)) cov[k]++; else cov[k] = 1;
@@ -169,12 +190,12 @@ module tb_ldpc_dec_csr #(
   // ---------------------------------------------------------------------------------------------
   // stimulus
   // ---------------------------------------------------------------------------------------------
-  int pend = 20, pcw = 10, pwr = 60, pctrl = 15;
+  int pend = 20, pcw = 10, pwr = 60, pctrl = 15, plut = 10;
   bit long_call = 0;   // per call: 20 % of the calls run long with many saturated hchg (SUM_HCHG saturation)
 
   function automatic longint unsigned len_of(int a);
     case (a)
-      A_IN:   return N_B * m_ncw;
+      A_IN:   return m_nb(m_flags) * m_ncw;
       A_OUT:  return m_os(m_flags) * m_ncw;
       default: return 8 * m_ncw;
     endcase
@@ -204,11 +225,16 @@ module tb_ldpc_dec_csr #(
         else if (u < 90) return $urandom_range(1, 63);
         else return $urandom;
       end
-      A_FLAGS: return (u < 80) ? 32'($urandom_range(31)) : $urandom;
+      A_FLAGS: return (u < 80) ? 32'($urandom_range(127)) : $urandom;
       A_HTH:   return (u < 50) ? 32'($urandom_range(0, 1 << 24)) : (u < 70) ? 32'h0 : $urandom;
       A_CTRL:  return (u < 75) ? 32'h11 : (u < 85) ? 32'h10 : (u < 92) ? {$urandom_range(15), 4'h1} :
                       {$urandom_range(15), 3'b000, 1'($urandom)};
-      A_ERR:   return (u < 50) ? 32'h7F : $urandom;
+      A_ERR:   return (u < 50) ? 32'hFF : $urandom;
+      A_LUT:   begin
+        int v[8] = '{-128, 127, LCH, LCH + 1, -LCH, -LCH - 1, 0, -1};
+        return (u < 30) ? {$urandom_range(16777215), 8'(v[$urandom_range(7)])} : (u < 80) ?
+               32'(int'($urandom_range(2 * LCH)) - LCH) : $urandom;
+      end
       default: return $urandom;
     endcase
   endfunction
@@ -216,11 +242,12 @@ module tb_ldpc_dec_csr #(
   function automatic int draw_addr();
     int u = $urandom_range(99), a;
     if (u < pctrl) a = A_CTRL;
+    else if (u < pctrl + plut) a = A_LUT + 4 * $urandom_range(63);
     else if (u < 70) begin
       int d[8] = '{A_IN, A_OUT, A_STAT, A_NCW, A_ITMAX, A_FLAGS, A_HTH, A_ERR};
       a = d[$urandom_range(7)];
     end else if (u < 95) a = addrs[$urandom_range(addrs.size() - 1)];
-    else a = (u < 98) ? $urandom_range(0, 255) : $urandom_range(256, 4095);
+    else a = (u < 98) ? $urandom_range(0, 255) : $urandom_range(512, 4095);
     if ($urandom_range(9) == 0) a = (a & ~3) | $urandom_range(3);   // address bits [1:0] ignored
     return a;
   endfunction
@@ -237,14 +264,14 @@ module tb_ldpc_dec_csr #(
       a = draw_addr();
       wr_en   <= 1'b1;
       wr_addr <= ADDR_W'(a);
-      wr_data <= draw_value(a & 'hFFC);
+      wr_data <= draw_value((a >= A_LUT && a < 512) ? A_LUT : a & 'hFFC);
     end else begin
       wr_addr <= ADDR_W'($urandom);
       wr_data <= $urandom;
     end
     rd_en   <= 1'($urandom);
-    rd_addr <= ADDR_W'(($urandom_range(9) < 8) ? addrs[$urandom_range(addrs.size() - 1)] | $urandom_range(3)
-                                                : $urandom_range(4095));
+    rd_addr <= ADDR_W'(($urandom_range(9) < 7) ? addrs[$urandom_range(addrs.size() - 1)] | $urandom_range(3)
+                       : ($urandom_range(1) ? A_LUT + $urandom_range(255) : $urandom_range(4095)));
     // events (call events only while the model's call runs in the coming cycle)
     call_end <= m_busy && ($urandom_range(999) < (long_call ? 2 : pend));
     cw_done  <= m_busy && ($urandom_range(99) < (long_call ? 90 : pcw));
@@ -269,11 +296,12 @@ module tb_ldpc_dec_csr #(
   // ---------------------------------------------------------------------------------------------
   task automatic check_and_step();
     int a_w = int'(wr_addr), a_r = int'(rd_addr), wreg = (a_w < 256) ? (a_w & 'hFC) : -1;
+    bit lut_wr = wr_en && a_w >= 256 && a_w < 512;
     bit ctrl_wr = wr_en && wreg == A_CTRL, start_req = ctrl_wr && wr_data[0];
     bit idle = (!m_chk && !m_busy) || call_end, op_ok = wr_data[7:4] == 1, acc = start_req && idle && op_ok;
     bit verdict = m_chk && m_ccnt == 1, e_start = 0;
     bit [1:0] vd;
-    bit [6:0] eset = 0;
+    bit [7:0] eset = 0;
     int cause = 0;
     logic [31:0] exp_rd = m_read(a_r);
 
@@ -284,20 +312,26 @@ module tb_ldpc_dec_csr #(
       vd = m_verdict(cause);
       e_start = vd == 2'b00;
     end
+    begin
+      automatic bit lok = 1;
+      for (int i = 0; i < 64; i++) if (int'($signed(lut_o[i*W_CH +: W_CH])) != m_lut[i]) lok = 0;
+      if (lok) c_lut.pass();
+      else c_lut.fail($sformatf("cycle %0d: lut_o differs from the model table", cyc));
+    end
     if (start_o === e_start && busy_o === m_busy && dsticky_o === m_done) c_ctl.pass();
     else c_ctl.fail($sformatf("cycle %0d: start %b busy %b done_sticky %b, model %b %b %b", cyc, start_o, busy_o,
                               dsticky_o, e_start, m_busy, m_done));
     if (l_valid && (m_chk || m_busy)) begin
       bit ok = op_in === 32'(l_in) && op_out === 32'(l_out) && op_stat === 32'(l_stat) && op_ncw === 16'(l_ncw) &&
                op_itmax === 6'(l_itmax) && op_et === 2'(l_flags) && op_oe === l_flags[2] && op_se === l_flags[3] &&
-               op_oi === l_flags[4];
+               op_oi === l_flags[4] && op_fmt === l_flags[6:5];
       // op_in_bytes_o is used by the top only for a started call (legal NCW: the product is exact in 32 bits)
-      if (m_busy) ok &= (op_inb === 32'(N_B * l_ncw));
+      if (m_busy) ok &= (op_inb === 32'(m_nb(l_flags) * l_ncw));
       if (ok) c_op.pass();
-      else c_op.fail($sformatf("cycle %0d: op in %h out %h stat %h ncw %0d itmax %0d et %0d oe %b se %b oi %b inb %0d, model %h %h %h %0d %0d %0d %b %b %b %0d",
-                               cyc, op_in, op_out, op_stat, op_ncw, op_itmax, op_et, op_oe, op_se, op_oi, op_inb,
+      else c_op.fail($sformatf("cycle %0d: op in %h out %h stat %h ncw %0d itmax %0d et %0d oe %b se %b oi %b fmt %0d inb %0d, model %h %h %h %0d %0d %0d %b %b %b %0d %0d",
+                               cyc, op_in, op_out, op_stat, op_ncw, op_itmax, op_et, op_oe, op_se, op_oi, op_fmt, op_inb,
                                l_in, l_out, l_stat, l_ncw, l_itmax, l_flags[1:0], l_flags[2], l_flags[3], l_flags[4],
-                               N_B * l_ncw));
+                               l_flags[6:5], m_nb(l_flags) * l_ncw));
     end
 
     // ---- coverage of this cycle
@@ -312,15 +346,17 @@ module tb_ldpc_dec_csr #(
       if (cause == 1)  hit("bd_ncw_only");
       if (cause == 2)  hit("bd_itmax_only");
       if (cause == 4)  hit("bd_et3_only");
-      if ((cause & 'h3F) == 8)  hit("bd_in_only");
-      if ((cause & 'h3F) == 16) hit(l_flags[4] ? "bd_out_info_only" : "bd_out_only");
-      if ((cause & 'h3F) == 32) hit("bd_stat_only");
+      if ((cause & 'h1003F) == 8)  hit($sformatf("bd_in_only_f%0d", l_flags[6:5]));
+      if (cause == 'h10000) hit("bd_fmt3_only");
+      if ((cause & 'h1003F) == 16) hit(l_flags[4] ? "bd_out_info_only" : "bd_out_only");
+      if ((cause & 'h1003F) == 32) hit("bd_stat_only");
       if (cause & 64)  hit("mis_in");
       if (cause & 128) hit("mis_out");
       if (cause & 256) hit("mis_stat");
       if (e_start && (cause & 1024)) hit("out_ovf_off");
       if (e_start && (cause & 2048)) hit("stat_ovf_off");
-      if (e_start && (cause & 4096)) hit("edge_in");
+      if (e_start && (cause & 4096)) hit($sformatf("edge_in_f%0d", l_flags[6:5]));
+      if (e_start) hit($sformatf("start_f%0d", l_flags[6:5]));
       if (e_start && (cause & 8192)) hit("edge_out");
       if (e_start && (cause & 16384)) hit("edge_out_info");
       if (e_start && (cause & 32768)) hit("edge_stat");
@@ -328,7 +364,7 @@ module tb_ldpc_dec_csr #(
       if (l_itmax == 63 && e_start) hit("itmax_63");
     end
     if (wr_en && wreg == A_ERR) begin
-      bit [6:0] clr = wr_data[6:0];
+      bit [7:0] clr = wr_data[7:0];
       // set of the same bit in this cycle is computed below
       if (clr != 0) hit("w1c");
     end
@@ -338,9 +374,22 @@ module tb_ldpc_dec_csr #(
     eset[1] = start_req && !op_ok;
     if (verdict) begin eset[2] = vd[0]; eset[3] = vd[1]; end
     eset[4] = rd_resp; eset[5] = wr_resp; eset[6] = llr_range;
-    if (wr_en && wreg == A_ERR) for (int b = 0; b < 7; b++) if (wr_data[b] && eset[b] && m_err[b]) hit($sformatf("w1c_vs_set_%0d", b));
-    for (int b = 0; b < 7; b++) if (eset[b]) hit($sformatf("err_%0d", b));
-    m_err = (m_err & ~((wr_en && wreg == A_ERR) ? wr_data[6:0] : 7'd0)) | eset;
+    // LLR table write (state before the write was compared above)
+    if (lut_wr) begin
+      automatic int x = int'($signed(wr_data[7:0]));
+      automatic bit oor = x > LCH || x < -LCH;
+      if (idle) begin
+        m_lut[(a_w >> 2) & 63] = oor ? (x > 0 ? LCH : -LCH) : x;
+        if (oor) begin eset[6] = 1; hit("lut_oor"); end
+        hit(m_busy ? "lut_wr_end" : "lut_wr_idle");
+      end else begin
+        eset[7] = 1;
+        hit(m_chk ? "lut_wr_check" : "lut_wr_busy");
+      end
+    end
+    if (wr_en && wreg == A_ERR) for (int b = 0; b < 8; b++) if (wr_data[b] && eset[b] && m_err[b]) hit($sformatf("w1c_vs_set_%0d", b));
+    for (int b = 0; b < 8; b++) if (eset[b]) hit($sformatf("err_%0d", b));
+    m_err = (m_err & ~((wr_en && wreg == A_ERR) ? wr_data[7:0] : 8'd0)) | eset;
 
     if (cw_done) begin
       m_lst0 = {5'd0, st_nunsat, 8'd0, st_sat, st_ok, st_iters};
@@ -381,7 +430,7 @@ module tb_ldpc_dec_csr #(
         A_STAT:  m_stat = wr_data;
         A_NCW:   m_ncw = wr_data;
         A_ITMAX: m_itmax = wr_data;
-        A_FLAGS: m_flags = wr_data[4:0];
+        A_FLAGS: m_flags = wr_data[6:0];
         A_HTH:   m_hth = wr_data;
         default: ;
       endcase
@@ -390,17 +439,20 @@ module tb_ldpc_dec_csr #(
 
   initial begin
     automatic string req[] = '{"accepted", "start", "bad_desc", "misalign", "bd_ncw_only", "bd_itmax_only", "bd_et3_only",
-                     "bd_in_only", "bd_out_only", "bd_out_info_only", "bd_stat_only", "mis_in", "mis_out", "mis_stat",
-                     "out_ovf_off", "stat_ovf_off", "edge_in", "edge_out", "edge_out_info", "edge_stat", "ncw_65535",
+                     "bd_in_only_f0", "bd_in_only_f1", "bd_in_only_f2", "bd_fmt3_only", "bd_out_only", "bd_out_info_only", "bd_stat_only", "mis_in", "mis_out", "mis_stat",
+                     "out_ovf_off", "stat_ovf_off", "edge_in_f0", "edge_in_f1", "edge_in_f2", "edge_out", "edge_out_info", "edge_stat", "ncw_65535",
                      "itmax_63", "start_busy_check", "start_busy_call", "start_busy_badop", "bad_op_idle",
                      "ctrl_end_start0", "ctrl_end_start1", "w1c", "nsusp", "nfail", "sumh_sat", "desc_write_in_check",
-                     "cycles_hi", "stall_wrap", "err_0", "err_1", "err_2", "err_3", "err_4", "err_5", "err_6"};
+                     "cycles_hi", "stall_wrap", "err_0", "err_1", "err_2", "err_3", "err_4", "err_5", "err_6", "err_7",
+                     "start_f0", "start_f1", "start_f2", "lut_oor", "lut_wr_idle", "lut_wr_end", "lut_wr_check",
+                     "lut_wr_busy"};
     seed = tb_seed_from_plusarg();
     void'($value$plusargs("N_CYC=%d", n_cyc));
     void'($value$plusargs("PEND=%d", pend));
     void'($value$plusargs("PCW=%d", pcw));
     void'($value$plusargs("PWR=%d", pwr));
     void'($value$plusargs("PCTRL=%d", pctrl));
+    void'($value$plusargs("PLUT=%d", plut));
     $display("tb_ldpc_dec_csr: code %s N %0d K %0d OS %0d/%0d P %0d C_CHK %0d seed %0d cycles %0d pend %0d pcw %0d pwr %0d pctrl %0d",
              CODE_NAME, N, K, OS_F, OS_I, P, C_CHK, seed, n_cyc, pend, pcw, pwr, pctrl);
     m_reset();
@@ -408,7 +460,8 @@ module tb_ldpc_dec_csr #(
     #2 rst_n = 1'b0;
     repeat (2) @(posedge clk);
     @(negedge clk) rst_n = 1'b1;
-    // reset values: every address once (read strobe idle)
+    // reset values: every address once (read strobe idle), LLR table included
+    for (int i = 0; i < 64; i++) addrs = {addrs, A_LUT + 4 * i};
     foreach (addrs[i]) begin
       @(posedge clk) rd_addr <= ADDR_W'(addrs[i]);
       @(negedge clk);
@@ -449,7 +502,7 @@ module tb_ldpc_dec_csr #(
       foreach (cov[k]) s = {s, $sformatf(" %s=%0d", k, cov[k])};
       $display("%s", s);
     end
-    void'(tb_final_report('{c_rd, c_ctl, c_op, c_cov}));
+    void'(tb_final_report('{c_rd, c_ctl, c_op, c_lut, c_cov}));
     $finish;
   end
 endmodule

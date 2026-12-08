@@ -2,13 +2,16 @@
 // ip1_arch.md 8.1, 8.2; DDR formats 8.3; errors 8.4.
 //
 // One call (descriptor IN_ADDR, OUT_ADDR, STAT_ADDR, NCW, ITER_MAX, FLAGS) decodes NCW codewords from DDR: codeword
-// k = N int8 LLRs at IN_ADDR + N k, hard image (out_en) at OUT_ADDR + OS k, status record (stat_en) at
-// STAT_ADDR + 8 k, per-call statistics in the result registers.
+// k = N_B bytes at IN_ADDR + N_B k in the input format FLAGS.fmt (0: N int8 LLRs, N_B = N; 1 / 2: read / grid
+// region indices, 16 / 10 per beat, mapped by the LLR table, N4-11, ip2_arch.md 2), hard image (out_en) at
+// OUT_ADDR + OS k, status record (stat_en) at STAT_ADDR + 8 k, per-call statistics in the result registers.
 //
 // Structure (this module is instances, wiring and the call control only):
 //   axil_slave + ldpc_dec_csr   AXI4-Lite registers, descriptor check, done_sticky, ERR, counters, results
-//   axi_rd_eng                  one read command per call: (IN_ADDR, N * NCW bytes), product from the CSR
-//   llr_load                    beats -> saturated LLR buffer words of the core, half credit (rdy / rel)
+//   axi_rd_eng                  one read command per call: (IN_ADDR, N_B * NCW bytes), product from the CSR
+//   llr_gen                     DDR beats of the call's format -> int8 lane beats (LPB lanes): unpack, LLR table
+//                               (CSR lut_o), gearbox (N4-11). fmt = latched FLAGS.fmt
+//   llr_load                    lane beats -> saturated LLR buffer words of the core, half credit (rdy / rel)
 //   ldpc_dec_core               decoder; run_i = call running, iter_max / et_mode = latched descriptor
 //   sat FIFO (sync_fifo, W 1)   llr_load sat_cw_o pushed with rdy_o (codeword load order), popped with the core's
 //                               cw_done_o (same order): st_sat of out_pack and of the CSR results
@@ -123,6 +126,7 @@ module ldpc_dec_top
   localparam int NUNSAT_W = ldpc_pkg::NUNSAT_W;
   localparam int HCHG_W   = ldpc_pkg::HCHG_W;
   localparam int W_CH     = ldpc_pkg::W_CH;
+  localparam int LPB      = (Z % 16 == 0) ? 16 : 8;   // llr_gen -> llr_load lanes per beat (ip2_arch.md 4.3)
 
   if (SATF_D < 3) $error("ldpc_dec_top: SATF_D=%0d must be >= 3", SATF_D);
 
@@ -149,6 +153,8 @@ module ldpc_dec_top
   logic [ITER_W-1:0]   op_itmax;
   logic [1:0]          op_et;
   logic                op_out_en, op_stat_en, op_out_info;
+  logic [1:0]          op_fmt;
+  logic [64*W_CH-1:0]  lut;
   logic                cw_done, st_ok, st_half, st_sat;
   logic [ITER_W-1:0]   st_iters;
   logic [NUNSAT_W-1:0] st_nunsat;
@@ -162,7 +168,7 @@ module ldpc_dec_top
     .start_o (start), .busy_o (busy), .done_sticky_o (done_sticky), .call_end_i (call_end),
     .op_in_addr_o (op_in), .op_out_addr_o (op_out), .op_stat_addr_o (op_stat), .op_ncw_o (op_ncw),
     .op_iter_max_o (op_itmax), .op_et_o (op_et), .op_out_en_o (op_out_en), .op_stat_en_o (op_stat_en),
-    .op_out_info_o (op_out_info), .op_in_bytes_o (op_in_bytes),
+    .op_out_info_o (op_out_info), .op_fmt_o (op_fmt), .op_in_bytes_o (op_in_bytes), .lut_o (lut),
     .cw_done_i (cw_done), .st_iters_i (st_iters), .st_ok_i (st_ok), .st_nunsat_i (st_nunsat),
     .st_hchg_i (st_hchg), .st_sat_i (st_sat),
     .rd_resp_ev_i (rd_resp_ev), .wr_resp_ev_i (wr_resp_ev), .llr_range_ev_i (range_ev),
@@ -201,7 +207,7 @@ module ldpc_dec_top
   assign wr_resp_ev  = m_axi_bvalid_i && m_axi_bready_o && m_axi_bresp_i[1];
 
   // ================================================================================================
-  // read path: axi_rd_eng -> llr_load -> core LLR buffer
+  // read path: axi_rd_eng -> llr_gen -> llr_load -> core LLR buffer
   // ================================================================================================
   logic        rd_valid, rd_ready, rd_ecmd;
   logic [63:0] rd_data;
@@ -220,9 +226,17 @@ module ldpc_dec_top
   logic [HAW-1:0]      llr_waddr;
   logic [P*W_CH-1:0]   llr_wdata;
 
-  llr_load #(.P(P), .Z(Z), .NB(NB), .W_CH(W_CH)) u_ld (
-    .clk, .rst_n,
+  logic             lg_valid, lg_ready;
+  logic [LPB*8-1:0] lg_data;
+
+  llr_gen #(.Z(Z), .NB(NB), .W_CH(W_CH), .LPB(LPB)) u_lg (
+    .clk, .rst_n, .fmt_i (op_fmt), .lut_i (lut),
     .in_valid_i (rd_valid), .in_ready_o (rd_ready), .in_data_i (rd_data),
+    .out_valid_o (lg_valid), .out_ready_i (lg_ready), .out_data_o (lg_data));
+
+  llr_load #(.P(P), .Z(Z), .NB(NB), .W_CH(W_CH), .LPB(LPB)) u_ld (
+    .clk, .rst_n,
+    .in_valid_i (lg_valid), .in_ready_o (lg_ready), .in_data_i (lg_data),
     .rel_i (llr_rel), .llr_we_o (llr_we), .llr_waddr_o (llr_waddr), .llr_wdata_o (llr_wdata),
     .rdy_o (ll_rdy), .sat_cw_o (ll_sat), .range_ev_o (range_ev));
 

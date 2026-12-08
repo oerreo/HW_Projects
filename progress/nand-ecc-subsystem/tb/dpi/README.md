@@ -28,4 +28,5 @@
 | `gd_pack_bits(bits, n, bytes)`, `gd_status(iters, ok, nunsat, hchg, sat, w0, w1)` | (G6) DDR hard byte image, 상태 word 2개 | N4-7 `out_pack`, N4-8 top |
 | `gd_llr_sat(x, wc)`, `gd_llr_sat_vec(in, n, wc, out)` | (G7) 범위 밖 LLR 포화, 범위 밖 개수 | N4-7 `llr_load`, N4-8 |
 | `gd_encode(g, u, cw)`, `gd_ch_open`, `gd_ch_close`, `gd_frame(g, h, seed, stream, zero_cw, u, cw, q, llr)`, `gd_hash(b, n)` | encoder, 채널 frame(`tools/fer.c`와 같은 frame), FNV-1a 32 | N4-6, N4-8 입력 생성과 비교 |
+| `gd_ch_info(h, what)`(`CH_NPT`, `CH_NREG`, ...), `gd_ch_reg(h, q)`, `gd_ch_llr(h, q)`, `gd_ch_lut(h, r)` | (N4-11) 채널 표: grid 점 수, read region 수, `map[q]`, `full[q]`(`llr_map`), `lut[r]`(`llrlut_t.lut`). 범위 밖 index는 -1 / -128 | N4-11 `llr_gen`, top 형식 1, 2 |
 | (파일) `model/build/rom/ev_<scenario>.txt` | 스케줄 사건 목록(cycle별 읽기/쓰기 주소), 형식 `model/README.md` "ROM 생성기" | N4-4 `dec_ctrl` |

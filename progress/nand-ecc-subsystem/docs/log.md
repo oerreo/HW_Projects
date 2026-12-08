@@ -128,3 +128,14 @@
 - 운영: 2026-12-03 사용자 지시로 `machine-limits.md`에 메모리(available 8 GB)와 SSD(여유 100 GB) 점검 규칙 추가됨. 이번 회귀는 시작 직후 확인(available 77 GB, SSD 여유 431 GB, swap 여유 40 GB). 검수 job 파일에 시작 전 점검을 넣음.
 - 미확인: viewer의 쓰기 취소 표시(두 trace에 사례 없음), Firefox/Safari 렌더, P < Z trace. IP1 합성 수치 전부.
 - 다음: IP2 `llr_gen`, IP3 `ldpc_enc`(N4 계속), 이후 IP5 `chan_emu`.
+
+## 2026-12-08: N4-10 IP3 `ldpc_enc`, N4-11 IP2 `llr_gen` (G4)  [notion: pending]
+- 한 일(hw-worker 2개 병행): IP3 `rtl/l1/enc_acc.sv`, `rtl/l2/ldpc_enc_core.sv`, `rtl/l3/ldpc_enc_csr.sv`, `rtl/l3/ldpc_enc_top.sv`, TB 4개, 스펙 `spec/ip3_arch.md`. IP2 `rtl/l1/llr_gen.sv`(`llr_load` 앞단, `llr_load`에 `LPB` parameter), IP1 CSR/top에 입력 형식 선택(FLAGS[6:5])과 LUT(0x100~) 추가, 스펙 `spec/ip2_arch.md`, `ip1_arch.md` 8.7.
+- 결과 [측정, 수퍼바이저 재실행 2026-12-08]: `make test` rc 0. `./sim/run.sh all` 523 run, fails 0(wall 1,518 s). lint files 28, tops 24, 경고 0. 회귀 뒤 agent가 `tb_ldpc_enc_core`에 watchdog을 넣어 core 19 run과 lint를 다시 돌림: 19 PASS, 경고 0.
+- IP3 agent 보고 [측정, 시뮬레이션]: 61 run, 181,369 codeword / 186,275,072 bit mismatch 0, RTL codeword syndrome 0, 단일 bit 전수(t8 64, s32 2,048, m128 8,192). core 주기 `KB·G + RG + NPB`: m128 146(RG 2) / 145(RG 1), s32 69, t8 10. mutation 27개 모두 검출(결과 파일 `sim/mut/m410*.txt`는 수퍼바이저가 확인).
+- IP2 agent 보고 [측정, 시뮬레이션]: 입력 형식 0 int8(1,152 beat), 1 read region 4 bit x16(576), 2 grid region 6 bit x10(922), 3은 BAD_DESC. mutation 18개 모두 검출. int8 경로 latency +1 cycle(`ip1_arch.md` 8.6의 CYCLES 수치는 그만큼 오래된 값).
+- 계획과 달라진 것: IP3에 row group parameter `RG` 추가(Z 128에서 shifter 8 → 4, codeword당 +1 cycle). 자원 추정 [추정, 합성 아님]: IP3 m128 core 약 4.1k LUT(RG 2), IP2 약 1.9k LUT6로 `scope.md`의 추정(약 2k, 1k 미만)보다 큼.
+- 사고: IP3 mutation K2(입력을 받지 않는 core)에서 `tb_ldpc_enc_core`에 timeout이 없어 시뮬레이션이 끝나지 않았고, 회귀 lock(`sim/.run.lock`)을 2026-12-07 09:13부터 약 33시간 잡음. 수퍼바이저의 검수 회귀가 그동안 대기. 12-08에 멈춘 job과 남은 대기 loop를 종료. 조치: core TB watchdog(20,000 cycle 무 handshake면 `TB_TIMEOUT`), mutation 스크립트에 시험별 `timeout`. 교훈: 새 TB에는 watchdog을 통과 기준에 넣고, background 회귀는 시작 후 진행 여부를 확인한다.
+- 정리: `~/claude-trace/research/rt/t` 비움(툴 임시 파일), `sim/mut/rtl410`(mutant 사본) 삭제.
+- 미확인: 합성 자원과 100 MHz timing(IP3 parity XOR 사슬과 beat 선택 경로, IP2 LUT), 보드 HP 포트 대역, `ENC_RATE` 검사 자체의 시험.
+- 다음: N4-12 IP5 `chan_emu`, N4-13 FER loop top. IP2/IP3 다이어그램(draw.io, `docs/diagrams/`).

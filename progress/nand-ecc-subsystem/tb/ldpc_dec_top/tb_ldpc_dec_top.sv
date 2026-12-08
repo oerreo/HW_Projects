@@ -40,8 +40,25 @@
 // iteration count 5 (ET-A), NCW 16 noisy no-ET cap 4, NCW 16 noisy ET-A cap 5: CYCLES / NCW and the core cw_done
 // spacing are printed
 // (compared with ip1_arch.md 6.5 in the report, not checked here).
+// N4-11 input formats (ip2_arch.md): with +FMTMIX=p, p percent of the calls use FLAGS.fmt 1 (read region 4 bit x 16)
+// or 2 (grid region 6 bit x 10), the others fmt 0, so index calls and int8 calls alternate in one run. Before every
+// such call the TB programs the LLR table (all 64 entries, random order, random bits above [7:0]; the TB keeps the
+// stored table as golden saturation gd_llr_sat of the written byte and reads every entry back). Table kinds:
+//   chan    golden channel (gd_ch_open: TLC fit 30 days 3000 P/E, page / levels / alpha from a list; fmt 1 only with
+//           <= 16 read regions): table = gd_ch_llr(q) (fmt 2) or gd_ch_lut(r) (fmt 1); each codeword = gd_frame
+//           (seed, stream): DDR cells = q or gd_ch_reg(q), golden LLR = the frame's llr (golden llr_map), which the
+//           golden decoder gd_decode takes; checker gold: table[cell] == golden LLR for every cell
+//   rnd     random table in [-CHMAX, CHMAX], some written out of range (stored saturated: ERR.LLR_RANGE expected);
+//           cells chosen per codeword bit among the entries of the right sign (wrong-sign probability 0..3 %, noisy
+//           20 %), golden LLR = stored table[cell]
+// DDR: codeword k at IN_ADDR + N_B k, N_B = 8 ceil(N / K), unused lanes of the last beat and fmt 2 bits [63:60]
+// random (ignored by the IP). AR range and R beat count use N_B. Error calls add fmt 3 (BAD_DESC) and the input
+// length 8 bytes past 2^32 for fmt 1 and 2; edge calls put fmt 1 / 2 input buffers exactly at 2^32. Some index calls
+// write a table entry right after CTRL: ignored (results stay golden, read-back unchanged), ERR.LUT_BUSY.
+// +MEAS=1 adds two error-free measurement calls with fmt 1 and fmt 2 (16 codewords, random hard table).
 // Plusargs: +SEED +NCALL +NCWS=a,b,.. +NCWMAX +PROF (0 none, 1 moderate, 2 heavy AXI stalls / latency and
-// AXI-Lite gaps) +ERRS +MEAS +NOISY (percent) +NOISYMAX +CODE_DIR.
+// AXI-Lite gaps) +ERRS +MEAS +NOISY (percent) +NOISYMAX +CODE_DIR +FMTMIX (percent, default 0) +PCHAN (percent of
+// index calls with a channel table, default 50).
 `timescale 1ns / 1ps
 module tb_ldpc_dec_top #(
   parameter int P       = ldpc_code_pkg::Z,
@@ -65,12 +82,12 @@ module tb_ldpc_dec_top #(
                  A_RDST = 'h18, A_WRST = 'h1C, A_OPS = 'h20, A_CODEID = 'h24, A_HASH = 'h28, A_CYCHI = 'h2C,
                  A_IN = 'h40, A_OUT = 'h44, A_STAT = 'h48, A_NCW = 'h4C, A_ITMAX = 'h50, A_FLAGS = 'h54,
                  A_HTH = 'h58, A_LST0 = 'h60, A_LST1 = 'h64, A_SUMIT = 'h68, A_NFAIL = 'h6C, A_MAXIT = 'h70,
-                 A_NDONE = 'h74, A_NSUSP = 'h78, A_SUMH = 'h7C;
+                 A_NDONE = 'h74, A_NSUSP = 'h78, A_SUMH = 'h7C, A_LUT = 'h100;
   localparam int E_START_BUSY = 0, E_BAD_OP = 1, E_BAD_DESC = 2, E_MISALIGN = 3, E_RD_RESP = 4, E_WR_RESP = 5,
-                 E_LLR_RANGE = 6;
+                 E_LLR_RANGE = 6, E_LUT_BUSY = 7;
 
   tb_checker c_mem = new("memory"), c_reg = new("registers"), c_axi = new("axi"), c_cyc = new("cycles"),
-             c_err = new("errors"), c_prog = new("progress");
+             c_err = new("errors"), c_prog = new("progress"), c_gold = new("gold");
 
   // ---------------------------------------------------------------------------------------------
   // DUT, BFM, memory
@@ -143,7 +160,8 @@ module tb_ldpc_dec_top #(
   chandle g;
 
   class cw_c;
-    byte l[];                      // DDR bytes (int8)
+    byte l[];                      // int8 LLRs (fmt 0: the DDR bytes; fmt 1 / 2: the golden LLR of each cell)
+    int  idx[];                    // fmt 1 / 2: DDR cell values (read / grid region)
     int  iters, ok, synd, hchg, sat;
     byte hard[];
     byte img[];
@@ -156,15 +174,25 @@ module tb_ldpc_dec_top #(
   class call_c;
     longint unsigned in_a, out_a, stat_a, ncw, itmax, hth;
     int  et, oe, se, oi;
+    int  fmt = 0;                  // input format (N4-11)
+    int  chan = -1;                // channel of the table (-1: random table)
+    bit  lut_prog = 0;             // program the table before the call
+    int  lut_w[64];                // bytes written to the table (int8)
+    int  lut[64];                  // stored table (golden saturation of lut_w)
+    bit  lut_oor = 0;              // some written byte out of range
+    bit  lut_busy = 0;             // write a table entry right after CTRL (ignored, ERR.LUT_BUSY)
     cw_c cws[$];
     // expectations
     bit  exp_start = 1;
-    bit [6:0] exp_err;
+    bit [7:0] exp_err;
     string tag;
   endclass
 
   function automatic int ob_of(int oi); return oi ? OB_I : OB_F; endfunction
   function automatic int os_of(int oi); return oi ? OS_I : OS_F; endfunction
+  function automatic int kof(int f); return f == 1 ? 16 : f == 2 ? 10 : 8; endfunction
+  function automatic int bpcw(int f); return (N + kof(f) - 1) / kof(f); endfunction   // input beats per codeword
+  function automatic longint unsigned nb_of(int f); return 8 * longint'(bpcw(f)); endfunction
 
   // ---------------------------------------------------------------------------------------------
   // monitor (negedge): call window s+1 .. e, AXI ranges
@@ -206,7 +234,7 @@ module tb_ldpc_dec_top #(
       automatic longint unsigned a = araddr, b = a + 8 * (longint'(arlen) + 1);
       tot_ar++;
       n_ar++;
-      if (cur == null || a < cur.in_a || b > cur.in_a + longint'(N) * cur.ncw)
+      if (cur == null || a < cur.in_a || b > cur.in_a + nb_of(cur.fmt) * cur.ncw)
         c_axi.fail($sformatf("AR 0x%0h len %0d outside the input area (call %s)", a, arlen, cur == null ? "-" : cur.tag));
       else c_axi.pass();
     end
@@ -306,6 +334,102 @@ module tb_ldpc_dec_top #(
     endcase
   endtask
 
+  // ---------------------------------------------------------------------------------------------
+  // input formats 1 / 2 (N4-11): channels, table, frames
+  // ---------------------------------------------------------------------------------------------
+  chandle ch [$];
+  int     ch_nreg [$], ch_npt [$];
+  int     fmtmix = 0, pchan = 50;
+  int     hw_lut [64];                     // table stored in the DUT (model)
+  longint unsigned fr_stream = 0;
+  int     n_idx_calls [3], n_chan_calls = 0, n_lutbusy = 0, n_lutoor = 0;
+
+  // table of call c: chan -> golden entries (others random), else random in range with some out-of-range bytes
+  function automatic void make_lut(call_c c);
+    c.lut_oor = 0;
+    for (int i = 0; i < 64; i++) begin
+      int x = int'($urandom_range(2 * CHMAX)) - CHMAX;
+      if (c.chan < 0 && $urandom_range(19) == 0) begin
+        x = int'(oor_val());
+        c.lut_oor = 1;
+      end
+      if (c.chan >= 0) begin
+        if (c.fmt == 2 && i <= ch_npt[c.chan]) x = gd_ch_llr(ch[c.chan], i);
+        if (c.fmt == 1 && i < ch_nreg[c.chan]) x = gd_ch_lut(ch[c.chan], i);
+      end
+      c.lut_w[i] = x;
+      c.lut[i]   = gd_llr_sat(x, W_CH);
+    end
+    // a random table needs entries of both signs among the used ones
+    if (c.chan < 0) begin
+      c.lut[0] = CHMAX; c.lut_w[0] = CHMAX;
+      c.lut[1] = -1;    c.lut_w[1] = -1;
+    end
+  endfunction
+
+  // one codeword of an index call: DDR cells w.idx and golden LLRs w.l
+  task automatic make_idx_frame(call_c c, int pf_pm, cw_c w);
+    int m = (c.fmt == 1) ? 16 : 64;
+    w.idx = new[N];
+    w.l   = new[N];
+    if (c.chan >= 0) begin
+      byte u[], cw[], q[], l[];
+      u = new[K]; cw = new[N]; q = new[N]; l = new[N];
+      if (gd_frame(g, ch[c.chan], 64'h5EED_0000 + 64'(c.chan), fr_stream++, 0, u, cw, q, l) != 0)
+        $fatal(1, "TB_GOLDEN gd_frame");
+      foreach (w.idx[j]) begin
+        w.idx[j] = (c.fmt == 2) ? int'(q[j]) : gd_ch_reg(ch[c.chan], int'(q[j]));
+        w.l[j]   = l[j];
+        if (c.lut[w.idx[j]] == int'(l[j])) c_gold.pass();
+        else c_gold.fail($sformatf("fmt %0d cell %0d: q %0d index %0d table %0d golden LLR %0d", c.fmt, j, q[j],
+                                   w.idx[j], c.lut[w.idx[j]], l[j]));
+      end
+    end else begin
+      byte cw[];
+      int pos[$], neg[$];
+      for (int i = 0; i < m; i++) if (c.lut[i] > 0) pos.push_back(i); else if (c.lut[i] < 0) neg.push_back(i);
+      fr_cw(g, cw);
+      foreach (w.idx[j]) begin
+        bit wrong = $urandom_range(999) < pf_pm;
+        if (pf_pm > 0 && $urandom_range(99) == 0) w.idx[j] = $urandom_range(m - 1);
+        else if ((cw[j] != 0) != wrong) w.idx[j] = neg[$urandom_range(neg.size() - 1)];
+        else w.idx[j] = pos[$urandom_range(pos.size() - 1)];
+        w.l[j] = byte'(c.lut[w.idx[j]]);
+      end
+    end
+  endtask
+
+  // DDR image of a codeword in the call's format (beats of 8 bytes, unused lanes random)
+  function automatic void put_input(call_c c, int k);
+    longint unsigned a = c.in_a + nb_of(c.fmt) * k;
+    if (c.fmt == 0) begin
+      for (int i = 0; i < N; i++) mem.bd_write8(a + i, byte'(c.cws[k].l[i]));
+    end else begin
+      int kk = kof(c.fmt), wd = (c.fmt == 1) ? 4 : 6;
+      for (int b = 0; b < bpcw(c.fmt); b++) begin
+        logic [63:0] d = {$urandom, $urandom};
+        for (int l = 0; l < kk && b * kk + l < N; l++) begin
+          logic [7:0] x = 8'(c.cws[k].idx[b * kk + l]);
+          for (int t = 0; t < wd; t++) d[wd * l + t] = x[t];
+        end
+        for (int i = 0; i < 8; i++) mem.bd_write8(a + 8 * b + i, d[8*i +: 8]);
+      end
+    end
+  endfunction
+
+  // program the table (all entries, random order, junk above [7:0]) and read every entry back
+  task automatic prog_lut(call_c c);
+    int ord[64];
+    foreach (ord[i]) ord[i] = i;
+    ord.shuffle();
+    foreach (ord[i]) begin
+      wr(A_LUT + 4 * ord[i], {8'($urandom), 16'($urandom), 8'(c.lut_w[ord[i]])});
+      hw_lut[ord[i]] = c.lut[ord[i]];
+    end
+    for (int i = 0; i < 64; i++) rd_chk(A_LUT + 4 * i, 32'(hw_lut[i]), $sformatf("LUT[%0d] read-back", i));
+    if (c.lut_oor) n_lutoor++;
+  endtask
+
   function automatic void golden(call_c c, cw_c w);
     byte ls[];
     int it, sy, nsat;
@@ -398,7 +522,7 @@ module tb_ldpc_dec_top #(
         2: wr(A_STAT, 32'(c.stat_a));
         3: wr(A_NCW, 32'(c.ncw));
         4: wr(A_ITMAX, 32'(c.itmax));
-        5: wr(A_FLAGS, {27'd0, 1'(c.oi), 1'(c.se), 1'(c.oe), 2'(c.et)});
+        5: wr(A_FLAGS, {25'd0, 2'(c.fmt), 1'(c.oi), 1'(c.se), 1'(c.oe), 2'(c.et)});
         default: wr(A_HTH, 32'(c.hth));
       endcase
   endtask
@@ -406,17 +530,17 @@ module tb_ldpc_dec_top #(
   task automatic run_call(call_c c, bit junk_writes, bit busy_ctrl, int rd_errw, int wr_errw);
     logic [31:0] st;
     longint t0;
-    int sumit = 0, nfail = 0, maxit = 0, nsusp = 0, polls = 0;
+    int sumit = 0, nfail = 0, maxit = 0, nsusp = 0, polls = 0, lb_e = -1;
     longint unsigned sumh = 0;
     bit any_sat = 0;
     // memory: input, output / status background
-    foreach (c.cws[k]) for (int i = 0; i < N; i++) mem.bd_write8(c.in_a + longint'(N) * k + i, byte'(c.cws[k].l[i]));
+    foreach (c.cws[k]) put_input(c, k);
     fill_area(c.out_a, longint'(os_of(c.oi)) * c.ncw);
     fill_area(c.stat_a, 8 * c.ncw);
     mem.inj_clear();
     c.exp_err = 0;
     if (rd_errw) begin
-      longint unsigned lo = c.in_a + 8 * longint'($urandom_range(0, int'(longint'(N) * c.ncw / 8 - 1)));
+      longint unsigned lo = c.in_a + 8 * longint'($urandom_range(0, int'(nb_of(c.fmt) * c.ncw / 8 - 1)));
       mem.inj_rd_err(lo, lo + 8 * rd_errw, $urandom_range(1) ? 2'b10 : 2'b11);
       c.exp_err[E_RD_RESP] = 1;
     end
@@ -436,6 +560,10 @@ module tb_ldpc_dec_top #(
     end
     if (sumh > 64'hFFFF_FFFF) sumh = 64'hFFFF_FFFF;
     if (any_sat) c.exp_err[E_LLR_RANGE] = 1;
+    if (c.lut_prog) begin
+      prog_lut(c);
+      if (c.lut_oor) c.exp_err[E_LLR_RANGE] = 1;
+    end
     prog_desc(c);
     cur = c;
     expect_call = 1;
@@ -443,6 +571,16 @@ module tb_ldpc_dec_top #(
     if (expect_call) begin c_prog.fail($sformatf("call %s: CTRL strobe not seen", c.tag)); expect_call = 0; end
     // during the call: junk descriptor writes, CTRL while busy, STATUS polling
     t0 = cyc;
+    // table write right after the start (the call is still in its check or reading): ignored, ERR.LUT_BUSY
+    if (c.lut_busy) begin
+      automatic int e = $urandom_range(63);
+      lb_e = e;
+      wr(A_LUT + 4 * e, $urandom);
+      c.exp_err[E_LUT_BUSY] = 1;
+      n_lutbusy++;
+      c.lut_busy = 0;
+      c.tag = $sformatf("%s_lutbusy%0d", c.tag, e);
+    end
     // CTRL while busy right after the start (the call cannot end within a few AXI-Lite writes: it reads N NCW bytes)
     if (busy_ctrl) begin
       logic [31:0] v = $urandom_range(1) ? 32'h11 : 32'h21;
@@ -496,11 +634,14 @@ module tb_ldpc_dec_top #(
     if (!junk_writes) begin
       rd_chk(A_IN, 32'(c.in_a), "IN_ADDR read-back");
       rd_chk(A_NCW, 32'(c.ncw), "NCW read-back");
-      rd_chk(A_FLAGS, {27'd0, 1'(c.oi), 1'(c.se), 1'(c.oe), 2'(c.et)}, "FLAGS read-back");
+      rd_chk(A_FLAGS, {25'd0, 2'(c.fmt), 1'(c.oi), 1'(c.se), 1'(c.oe), 2'(c.et)}, "FLAGS read-back");
     end
+    // the table is unchanged by an ignored write during the call
+    for (int i = 0; i < 64; i += 9) rd_chk(A_LUT + 4 * i, 32'(hw_lut[i]), $sformatf("call %s LUT[%0d] after the call", c.tag, i));
+    if (lb_e >= 0) rd_chk(A_LUT + 4 * lb_e, 32'(hw_lut[lb_e]), $sformatf("call %s LUT[%0d] after the ignored write", c.tag, lb_e));
     // ---- AXI counts
-    if (n_rbeat == int'(longint'(N) * c.ncw / 8)) c_axi.pass();
-    else c_axi.fail($sformatf("call %s: %0d R beats, expected %0d", c.tag, n_rbeat, longint'(N) * c.ncw / 8));
+    if (n_rbeat == bpcw(c.fmt) * int'(c.ncw)) c_axi.pass();
+    else c_axi.fail($sformatf("call %s: %0d R beats, expected %0d", c.tag, n_rbeat, bpcw(c.fmt) * int'(c.ncw)));
     if (n_wbeat == int'(c.ncw) * ((c.oe ? (ob_of(c.oi) + 7) / 8 : 0) + (c.se ? 1 : 0))) c_axi.pass();
     else c_axi.fail($sformatf("call %s: %0d W beats", c.tag, n_wbeat));
     if (n_cwd == int'(c.ncw)) c_prog.pass(); else c_prog.fail($sformatf("call %s: %0d core cw_done", c.tag, n_cwd));
@@ -509,7 +650,7 @@ module tb_ldpc_dec_top #(
     check_area(c, 0);
     // ---- clear ERR
     if (c.exp_err != 0) begin
-      wr(A_ERR, 32'h7F);
+      wr(A_ERR, 32'hFF);
       rd_chk(A_ERR, 0, "ERR after W1C");
       rd_chk(A_STATUS, 32'h2, "STATUS after W1C");
     end
@@ -522,12 +663,13 @@ module tb_ldpc_dec_top #(
         if (sp_min < 0 || d2 < sp_min) sp_min = d2;
         if (d2 > sp_max) sp_max = d2;
       end
-      $display("CALL %s: ncw %0d itmax %0d et %0d oe %0d se %0d oi %0d | CYCLES %0d (%.1f / cw) cw_done spacing mean %.1f min %0d max %0d | RD_STALL %0d WR_STALL %0d | ok %0d/%0d iters %0d sat %0d err 0x%02h",
-               c.tag, c.ncw, c.itmax, c.et, c.oe, c.se, c.oi, e_probe - s_cyc, real'(e_probe - s_cyc) / c.ncw,
+      $display("CALL %s: fmt %0d chan %0d ncw %0d itmax %0d et %0d oe %0d se %0d oi %0d | CYCLES %0d (%.1f / cw) cw_done spacing mean %.1f min %0d max %0d | RD_STALL %0d WR_STALL %0d | ok %0d/%0d iters %0d sat %0d err 0x%02h",
+               c.tag, c.fmt, c.chan, c.ncw, c.itmax, c.et, c.oe, c.se, c.oi, e_probe - s_cyc, real'(e_probe - s_cyc) / c.ncw,
                cwd_t.size() > 1 ? real'(sp) / (cwd_t.size() - 1) : 0.0, sp_min, sp_max, n_inwait, n_hdwait,
                int'(c.ncw) - nfail, c.ncw, sumit, any_sat, c.exp_err);
     end
     n_calls_ok++;
+    n_idx_calls[c.fmt]++;
     n_cw_total += int'(c.ncw);
     ncall_done++;
   endtask
@@ -564,7 +706,7 @@ module tb_ldpc_dec_top #(
     if (irq === 1'b0) c_err.pass(); else c_err.fail($sformatf("rejected call %s: irq_o still 1", c.tag));
     if (!in_call) c_err.fail($sformatf("rejected call %s: CTRL strobe not seen", c.tag));
     in_call = 0;
-    wr(A_ERR, 32'h7F);
+    wr(A_ERR, 32'hFF);
     rd_chk(A_STATUS, 0, "STATUS after W1C of a rejected call");
     n_calls_rej++;
   endtask
@@ -576,10 +718,26 @@ module tb_ldpc_dec_top #(
   int ncwmax = 4;
   int itmax_set[7] = '{1, 2, 3, 5, 8, 20, 63};
 
-  task automatic build_call(call_c c, int ncw, int idx, int mix);
+  task automatic build_call(call_c c, int ncw, int idx, int mix, int fmt_force = -1);
     int w[3];
     bit oor;
     c.ncw = ncw;
+    // input format (N4-11): no extra random draws without +FMTMIX (the int8-only runs keep their stimulus)
+    if (fmt_force >= 0) c.fmt = fmt_force;
+    else if (fmtmix > 0 && idx < 3) c.fmt = (idx + 1) % 3;   // first calls: fmt 1, 2, 0 (every format occurs)
+    else if (fmtmix > 0) c.fmt = ($urandom_range(99) < fmtmix) ? 1 + $urandom_range(1) : 0;
+    if (c.fmt != 0) begin
+      c.lut_prog = 1;
+      c.chan = -1;
+      if (fmt_force < 0 && $urandom_range(99) < pchan) begin
+        do c.chan = $urandom_range(ch.size() - 1); while (c.fmt == 1 && ch_nreg[c.chan] > 16);
+        n_chan_calls++;
+      end
+      make_lut(c);
+    end else if (fmtmix > 0 && $urandom_range(3) == 0) begin
+      c.lut_prog = 1;              // an int8 call may reprogram the table too (it does not use it)
+      make_lut(c);
+    end
     c.et = $urandom_range(2);
     c.itmax = itmax_set[$urandom_range(6)];
     c.oe = idx[0]; c.se = idx[1]; c.oi = idx[2];
@@ -588,7 +746,7 @@ module tb_ldpc_dec_top #(
     // three distinct windows
     w[0] = $urandom_range(1, 80); w[1] = $urandom_range(81, 160); w[2] = $urandom_range(161, 250);
     w.shuffle();
-    c.in_a   = place(w[0], longint'(N) * ncw);
+    c.in_a   = place(w[0], nb_of(c.fmt) * ncw);
     c.out_a  = place(w[1], longint'(OS_F) * ncw);
     c.stat_a = place(w[2], 8 * ncw);
     oor = $urandom_range(1);          // half of the calls without out-of-range bytes
@@ -603,7 +761,8 @@ module tb_ldpc_dec_top #(
       else if (u < 65 + noisy_pct && c.itmax <= noisy_max) kind = 2;
       else if (u < 85) kind = oor ? 3 : 0;
       else kind = oor ? 4 : 1;
-      make_frame(kind, 5, x.l);
+      if (c.fmt != 0) make_idx_frame(c, kind == 1 ? 0 : kind == 2 ? 200 : $urandom_range(0, 30), x);
+      else make_frame(kind, 5, x.l);
       golden(c, x);
       c.cws.push_back(x);
     end
@@ -613,7 +772,7 @@ module tb_ldpc_dec_top #(
   task automatic error_calls();
     call_c b;
     // BAD_DESC causes alone, MISALIGN of each used address, both
-    for (int i = 0; i < 14; i++) begin
+    for (int i = 0; i < 17; i++) begin
       b = new;
       b.ncw = 3; b.itmax = 5; b.et = 1; b.oe = 1; b.se = 1; b.oi = 0; b.hth = 0;
       b.in_a = 64'h1000_0000; b.out_a = 64'h2000_0000; b.stat_a = 64'h3000_0000;
@@ -632,6 +791,9 @@ module tb_ldpc_dec_top #(
         10: begin b.out_a += 1; b.exp_err = 7'b0001000; b.tag = "mis_out"; end
         11: begin b.stat_a += 2; b.exp_err = 7'b0001000; b.tag = "mis_stat"; end
         12: begin b.ncw = 0; b.stat_a += 6; b.exp_err = 7'b0001100; b.tag = "ncw0+mis_stat"; end
+        13: begin b.fmt = 3; b.tag = "fmt3"; end
+        14: begin b.fmt = 1; b.in_a = TOP - nb_of(1) * b.ncw + 8; b.tag = "in_f1_2^32+8"; end
+        15: begin b.fmt = 2; b.in_a = TOP - nb_of(2) * b.ncw + 8; b.tag = "in_f2_2^32+8"; end
         default: begin
           // t8 only differs: OUT + OB * NCW fits, OUT + OS * NCW does not (OS > OB); else an out-of-range ITER_MAX
           // aligned OUT with OUT + OB * NCW <= 2^32 < OUT + OS * NCW
@@ -671,6 +833,8 @@ module tb_ldpc_dec_top #(
     void'($value$plusargs("NOISY=%d", noisy_pct));
     void'($value$plusargs("NOISYMAX=%d", noisy_max));
     void'($value$plusargs("CODE_DIR=%s", dir));
+    void'($value$plusargs("FMTMIX=%d", fmtmix));
+    void'($value$plusargs("PCHAN=%d", pchan));
     begin
       automatic string t = "";
       for (int i = 0; i <= ncws_s.len(); i++)
@@ -678,6 +842,20 @@ module tb_ldpc_dec_top #(
         else t = {t, string'(ncws_s[i])};
     end
     g = fr_open(dir);
+    // channels for the index formats (fmt 1 needs <= 16 read regions; page 2 levels 7 has 29)
+    if (fmtmix > 0 || meas) begin
+      automatic int  pg[6] = '{0, 0, 1, 2, 2, 1};
+      automatic int  lv[6] = '{7, 3, 7, 3, 7, 1};
+      automatic real al[6] = '{2.0, 1.6, 1.5, 1.4, 1.5, 1.2};   // raw BER about 3e-3 .. 1.3e-2
+      foreach (pg[i]) begin
+        automatic chandle h = gd_ch_open("../../data/params/tlc_cui2021.txt", 30, 3000, al[i], pg[i], 15, 2.0, lv[i], 2,
+                                         W_CH, 3.0, CHMAX < 15 ? CHMAX : 15);
+        if (h == null) $fatal(1, "TB_GOLDEN gd_ch_open page %0d levels %0d", pg[i], lv[i]);
+        ch.push_back(h);
+        ch_nreg.push_back(gd_ch_info(h, CH_NREG));
+        ch_npt.push_back(gd_ch_info(h, CH_NPT));
+      end
+    end
     $display("tb_ldpc_dec_top: code %s N %0d K %0d Z %0d P %0d SH_PIPE %0d ET_LAT %0d QD %0d | seed %0d calls %0d ncws %s ncwmax %0d prof %0d errs %0d meas %0d noisy %0d%% (itmax <= %0d)",
              CODE_NAME, N, K, Z, P, SH_PIPE, ET_LAT, QD, seed, ncall, ncws_s, ncwmax, prof, errs, meas, noisy_pct, noisy_max);
     case (prof)
@@ -700,14 +878,15 @@ module tb_ldpc_dec_top #(
         tb[2 * (r * NB + c2)] = byte'(s); tb[2 * (r * NB + c2) + 1] = byte'(s >> 8);
       end
       h = gd_hash(tb, 2 * MB * NB);
-      rd_chk(A_ID, 32'h4C44_0001, "ID");
-      rd_chk(A_CONFIG, {2'b00, 1'b1, 1'(AUPD), 4'($clog2(P)), 4'(LZ), 4'(W_A), 4'(W_M), 4'(W_CH), 8'd100}, "CONFIG");
+      rd_chk(A_ID, 32'h4C44_0002, "ID");
+      rd_chk(A_CONFIG, {2'b01, 1'b1, 1'(AUPD), 4'($clog2(P)), 4'(LZ), 4'(W_A), 4'(W_M), 4'(W_CH), 8'd100}, "CONFIG");
       rd_chk(A_CODEID, {11'd0, 5'(NMS_NUM), 8'(NB), 8'(MB)}, "CODE_ID");
       rd_chk(A_HASH, h, "CODE_HASH (golden shift table)");
       rd_chk(A_STATUS, 0, "STATUS reset"); rd_chk(A_ERR, 0, "ERR reset"); rd_chk(A_CYCLES, 0, "CYCLES reset");
       rd_chk(A_OPS, 0, "OPS reset"); rd_chk(A_ITMAX, 20, "ITER_MAX reset"); rd_chk(A_FLAGS, 32'h0D, "FLAGS reset");
       rd_chk(A_HTH, 4096, "HCHG_TH reset"); rd_chk(A_NCW, 0, "NCW reset"); rd_chk(A_IN, 0, "IN_ADDR reset");
-      rd_chk(A_SUMH, 0, "SUM_HCHG reset"); rd_chk('h30, 0, "undefined 0x30"); rd_chk('h100, 0, "undefined 0x100");
+      rd_chk(A_SUMH, 0, "SUM_HCHG reset"); rd_chk('h30, 0, "undefined 0x30"); rd_chk('h200, 0, "undefined 0x200");
+      rd_chk(A_LUT, 0, "LUT[0] reset"); rd_chk(A_LUT + 4 * 63, 0, "LUT[63] reset");
       if (irq === 1'b0) c_reg.pass(); else c_reg.fail("irq_o after reset");
     end
     // ---- normal calls (error calls in the middle)
@@ -718,7 +897,7 @@ module tb_ldpc_dec_top #(
       // a buffer at the 2^32 edge in some calls
       if (ci % 5 == 3) begin
         case ($urandom_range(2))
-          0: c.in_a = TOP - longint'(N) * c.ncw;
+          0: c.in_a = TOP - nb_of(c.fmt) * c.ncw;
           1: if (c.oe) c.out_a = TOP - longint'(os_of(c.oi)) * c.ncw;
           default: if (c.se) c.stat_a = TOP - 8 * c.ncw;
         endcase
@@ -726,6 +905,7 @@ module tb_ldpc_dec_top #(
       end
       // a range overflow of a disabled output is ignored
       if (ci % 7 == 5 && !c.oe) begin c.out_a = 64'hFFFF_FFF8; c.tag = {c.tag, "_outovf_off"}; end
+      if (fmtmix > 0 && ci % 4 == 0) c.lut_busy = 1;   // exclusive with the CTRL-while-busy write (ci % 4 == 2)
       run_call(c, ci % 3 == 1, ci % 4 == 2, (ci % 6 == 4) ? $urandom_range(1, 40) : 0, (ci % 6 == 5) ? 1 : 0);
       if (errs && ci == ncall / 2) error_calls();
     end
@@ -734,14 +914,17 @@ module tb_ldpc_dec_top #(
     if (meas) begin
       mem.cfg_stall(0, 0, 0, 0, 0); mem.cfg_lat(1, 1, 1, 1); bfm.maxd = 0;
       prof = 0;
-      for (int m = 1; m <= 4; m++) begin
+      for (int m = 1; m <= 6; m++) begin
         automatic call_c c = new;
-        build_call(c, 16, 0, m);
+        if (m >= 5) build_call(c, 16, 0, 1, m - 4);     // error-free, fmt 1 / 2, random hard table
+        else build_call(c, 16, 0, m, 0);
         c.oe = 1; c.se = 1; c.oi = 0;
         if (m == 1) begin c.et = 1; c.itmax = 20; c.tag = "meas_errfree_etA"; end
         if (m == 2) begin c.et = 1; c.itmax = 20; c.tag = "meas_n5_etA"; end
         if (m == 3) begin c.et = 0; c.itmax = 4; c.tag = "meas_noisy_cap4_noET"; end
         if (m == 4) begin c.et = 1; c.itmax = 5; c.tag = "meas_noisy_cap5_etA"; end
+        if (m == 5) begin c.et = 1; c.itmax = 20; c.tag = "meas_errfree_etA_fmt1"; end
+        if (m == 6) begin c.et = 1; c.itmax = 20; c.tag = "meas_errfree_etA_fmt2"; end
         // recompute the golden with the final configuration
         foreach (c.cws[k]) golden(c, c.cws[k]);
         run_call(c, 0, 0, 0, 0);
@@ -750,12 +933,18 @@ module tb_ldpc_dec_top #(
     mem.check_idle();
     mem.report();
     mem.report_stall();
-    if (ncall_done == ncall + (meas ? 4 : 0)) c_prog.pass(); else c_prog.fail("not all calls run");
+    if (ncall_done == ncall + (meas ? 6 : 0)) c_prog.pass(); else c_prog.fail("not all calls run");
+    if (fmtmix > 0 && (n_idx_calls[1] == 0 || n_idx_calls[2] == 0 || n_idx_calls[0] == 0))
+      c_prog.fail($sformatf("FMTMIX: calls per format %0d %0d %0d", n_idx_calls[0], n_idx_calls[1], n_idx_calls[2]));
+    else c_prog.pass();
     $display("STATS calls %0d (rejected %0d, BAD_OP %0d, START_BUSY writes %0d), codewords %0d, AR %0d AW %0d, sat FIFO max level %0d, cycles %0d",
              n_calls_ok, n_calls_rej, n_badop, n_busyw, n_cw_total, tot_ar, tot_aw, max_satf, cyc);
+    $display("STATS formats: calls fmt0 %0d fmt1 %0d fmt2 %0d, channel tables %0d, table out-of-range writes %0d, LUT_BUSY writes %0d",
+             n_idx_calls[0], n_idx_calls[1], n_idx_calls[2], n_chan_calls, n_lutoor, n_lutbusy);
     begin
       automatic tb_checker l[$] = '{c_mem, c_reg, c_axi, c_cyc, c_prog};
       if (errs) l.push_back(c_err);     // rejected calls only with +ERRS=1
+      if (n_chan_calls > 0) l.push_back(c_gold);
       void'(tb_final_report(l));
     end
     gd_close(g);

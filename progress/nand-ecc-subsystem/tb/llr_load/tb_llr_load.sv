@@ -1,6 +1,7 @@
 // tb_llr_load: llr_load (rtl/l1/llr_load.sv, N4-7) against the golden saturation rule and LLR buffer layout.
 //
-// Stimulus: NCW codewords of N = NB*Z int8 bytes (DDR layout, ip1_arch.md 8.3) as 64-bit beats with random valid
+// Stimulus: NCW codewords of N = NB*Z int8 bytes (DDR layout, ip1_arch.md 8.3) as beats of LPB bytes (parameter LPB:
+// 8 = 64-bit DDR beats, 16 = the llr_gen lane stream of the top, N4-11) with random valid
 // gaps (+VPCT = percent of cycles with valid offered). Byte kinds per codeword (cycled, then random):
 //   0 sweep: byte j of codeword k = (j + N k) mod 256 - 128 for the first NSW = ceil(256 / N) codewords (all 256
 //     int8 values in order), later kinds 1..8 once each, then random kinds 0..8
@@ -25,7 +26,8 @@
 `timescale 1ns / 1ps
 module tb_llr_load #(
   parameter int P    = ldpc_code_pkg::Z,
-  parameter int W_CH = ldpc_pkg::W_CH
+  parameter int W_CH = ldpc_pkg::W_CH,
+  parameter int LPB  = 8
 );
   import tb_util_pkg::*;
   import gdpi_pkg::*;
@@ -36,8 +38,8 @@ module tb_llr_load #(
   localparam int N   = NB * Z;
   localparam int HAW = $clog2(2 * NB * D);
   localparam int CH  = (1 << (W_CH - 1)) - 1;
-  localparam int NBT = N / 8;              // beats per codeword
-  localparam int BPC = Z / 8;
+  localparam int NBT = N / LPB;            // beats per codeword
+  localparam int BPC = Z / LPB;
   localparam int NSW = (256 + N - 1) / N; // sweep codewords at the start (all 256 values)
 
   logic clk = 1'b0, rst_n = 1'b0;
@@ -46,13 +48,13 @@ module tb_llr_load #(
   always @(posedge clk) cyc <= cyc + 1;
 
   logic              in_valid = 1'b0, in_ready;
-  logic [63:0]       in_data = '0;
+  logic [LPB*8-1:0]  in_data = '0;
   logic              rel = 1'b0;
   logic              llr_we, rdy, sat_cw, range_ev;
   logic [HAW-1:0]    llr_waddr;
   logic [P*W_CH-1:0] llr_wdata;
 
-  llr_load #(.P(P), .Z(Z), .NB(NB), .W_CH(W_CH)) dut (
+  llr_load #(.P(P), .Z(Z), .NB(NB), .W_CH(W_CH), .LPB(LPB)) dut (
     .clk, .rst_n,
     .in_valid_i (in_valid), .in_ready_o (in_ready), .in_data_i (in_data),
     .rel_i (rel), .llr_we_o (llr_we), .llr_waddr_o (llr_waddr), .llr_wdata_o (llr_wdata),
@@ -111,13 +113,13 @@ module tb_llr_load #(
           if (bi == NBT) begin bi = 0; bk++; end
         end
         if (bk < ncw && $urandom_range(99) < vpct) begin
-          automatic logic [63:0] d;
-          for (int i = 0; i < 8; i++) d[8*i +: 8] = cwb[bk][8 * bi + i];
+          automatic logic [LPB*8-1:0] d;
+          for (int i = 0; i < LPB; i++) d[8*i +: 8] = cwb[bk][LPB * bi + i];
           in_valid <= 1'b1;
           in_data  <= d;
         end else begin
           in_valid <= 1'b0;
-          in_data  <= {$urandom, $urandom};
+          in_data  <= (LPB * 8)'({$urandom, $urandom, $urandom, $urandom});
         end
       end
       // core release
@@ -191,7 +193,7 @@ module tb_llr_load #(
     end else if (rdy !== 1'b0) c_rdy.fail($sformatf("cycle %0d: rdy without a write", cyc));
     // accepted beat
     if (in_valid && in_ready) begin
-      for (int i = 0; i < 8; i++) begin
+      for (int i = 0; i < LPB; i++) begin
         automatic byte x = in_data[8*i +: 8];
         seen[int'(x) & 255] = 1;
         if (x > CH || x < -CH) prev_oor = 1;
@@ -231,8 +233,8 @@ module tb_llr_load #(
     void'($value$plusargs("RELMAX=%d", relmax));
     void'($value$plusargs("TPUT=%d", tput));
     void'($value$plusargs("CWAIT=%d", cwait));
-    $display("tb_llr_load: code %s Z %0d NB %0d P %0d D %0d W_CH %0d seed %0d NCW %0d VPCT %0d RELMAX %0d",
-             ldpc_code_pkg::CODE_NAME, Z, NB, P, D, W_CH, seed, ncw, vpct, relmax);
+    $display("tb_llr_load: code %s Z %0d NB %0d P %0d D %0d W_CH %0d LPB %0d seed %0d NCW %0d VPCT %0d RELMAX %0d",
+             ldpc_code_pkg::CODE_NAME, Z, NB, P, D, W_CH, LPB, seed, ncw, vpct, relmax);
     g = fr_open("../../model/code");
     cwb  = new[ncw];
     csat = new[ncw];

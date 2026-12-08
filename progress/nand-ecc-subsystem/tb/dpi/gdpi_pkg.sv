@@ -79,5 +79,12 @@ package gdpi_pkg;
   import "DPI-C" function int gd_frame(input chandle g, input chandle h, input longint unsigned seed,
                                        input longint unsigned stream, input int zero_cw, inout byte u[],
                                        inout byte cw[], inout byte q[], inout byte llr[]);
+  // channel tables (N4-11, IP2): g_ch_info keys, read region of grid region q, int8 LLR of q (full[q] =
+  // llr_map), int8 LLR of read region r (lut[r]); -1 / -128 for an index outside the table
+  localparam int CH_NPT = 0, CH_NREG = 1, CH_NSTATE = 2, CH_OTHER_BITS = 3, CH_LEVELS = 4;
+  import "DPI-C" function int gd_ch_info(input chandle h, input int what);
+  import "DPI-C" function int gd_ch_reg(input chandle h, input int q);
+  import "DPI-C" function int gd_ch_llr(input chandle h, input int q);
+  import "DPI-C" function int gd_ch_lut(input chandle h, input int r);
 
 endpackage
