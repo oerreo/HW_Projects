@@ -119,7 +119,7 @@
 - 미확인: 합성 수치와 타이밍, 보드. top에서 CYCLES_HI ≠ 0과 종료 cycle의 CTRL 쓰기(CSR 단독 TB에서만), m128 P 32의 top(core 수준만). 출력이 꺼진 call의 종료 시점은 구조에서 유도한 값으로 비교.
 - 다음: N4-9(top 다이어그램, viewer, Notion), 이후 IP2/IP3/IP5.
 
-## 2026-12-04: N4-9 다이어그램과 viewer, IP1 시뮬레이션 범위 완료  [notion: pending]
+## 2026-12-04: N4-9 다이어그램과 viewer, IP1 시뮬레이션 범위 완료  [notion: synced]
 - 한 일: top 다이어그램 `docs/diagrams/ip1_top.md`(doc-writer), viewer `docs/viewer/dec_player.html`과 생성 도구 `docs/viewer/tools/`(hw-worker). core TB에 `+VTRACE` dump 추가(DUT 신호 읽기만, 기본 꺼짐), trace run 2개(`vt_m128` seed 886, `vt_t8` seed 924) 추가.
 - 결과 [측정, 수퍼바이저 재실행]: `make test` rc 0. `./sim/run.sh all` 418 run, fails 0(wall 1,234 s). lint files 23, tops 19, 경고 0. 내 회귀의 trace로 viewer를 다시 만들어 대조 검사 56개 통과, HTML md5가 agent 산출물과 같음(trace 재현).
 - viewer 내용: m128 장면 1,988 step(cw0 상한 3 정지 ok 0 nunsat 406, cw1 ET-A 4 iteration 정지 ok 1, 추측 읽기 52개 취소), t8 장면 353 step. 값은 RTL 시뮬레이션 trace이고 viewer는 decoder 연산을 다시 하지 않음(개수 세기와 짝짓기만).
@@ -129,7 +129,7 @@
 - 미확인: viewer의 쓰기 취소 표시(두 trace에 사례 없음), Firefox/Safari 렌더, P < Z trace. IP1 합성 수치 전부.
 - 다음: IP2 `llr_gen`, IP3 `ldpc_enc`(N4 계속), 이후 IP5 `chan_emu`.
 
-## 2026-12-08: N4-10 IP3 `ldpc_enc`, N4-11 IP2 `llr_gen` (G4)  [notion: pending]
+## 2026-12-08: N4-10 IP3 `ldpc_enc`, N4-11 IP2 `llr_gen` (G4)  [notion: synced]
 - 한 일(hw-worker 2개 병행): IP3 `rtl/l1/enc_acc.sv`, `rtl/l2/ldpc_enc_core.sv`, `rtl/l3/ldpc_enc_csr.sv`, `rtl/l3/ldpc_enc_top.sv`, TB 4개, 스펙 `spec/ip3_arch.md`. IP2 `rtl/l1/llr_gen.sv`(`llr_load` 앞단, `llr_load`에 `LPB` parameter), IP1 CSR/top에 입력 형식 선택(FLAGS[6:5])과 LUT(0x100~) 추가, 스펙 `spec/ip2_arch.md`, `ip1_arch.md` 8.7.
 - 결과 [측정, 수퍼바이저 재실행 2026-12-08]: `make test` rc 0. `./sim/run.sh all` 523 run, fails 0(wall 1,518 s). lint files 28, tops 24, 경고 0. 회귀 뒤 agent가 `tb_ldpc_enc_core`에 watchdog을 넣어 core 19 run과 lint를 다시 돌림: 19 PASS, 경고 0.
 - IP3 agent 보고 [측정, 시뮬레이션]: 61 run, 181,369 codeword / 186,275,072 bit mismatch 0, RTL codeword syndrome 0, 단일 bit 전수(t8 64, s32 2,048, m128 8,192). core 주기 `KB·G + RG + NPB`: m128 146(RG 2) / 145(RG 1), s32 69, t8 10. mutation 27개 모두 검출(결과 파일 `sim/mut/m410*.txt`는 수퍼바이저가 확인).
