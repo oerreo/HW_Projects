@@ -8,7 +8,7 @@
 
 | 파일 | 내용 |
 |---|---|
-| `architecture.drawio` | 페이지 1 = 시스템(IP1, IP2, IP3, PS와 DDR은 계획), 2..11 = IP1 top과 하위 모듈(IP2 `llr_gen` 포함), 12..13 = 공용 버스 모듈, 14..17 = IP3 top과 하위 모듈, 18 = L0 leaf, 19..22 = IP5 채널 에뮬레이터, 23..28 = FER loop top과 하위 모듈 |
+| `architecture.drawio` | 페이지 1 = 시스템 빌드 A(IP1, IP2, IP3, PS7 포트, interconnect, DDR), 2..11 = IP1 top과 하위 모듈(IP2 `llr_gen` 포함), 12..13 = 공용 버스 모듈, 14..17 = IP3 top과 하위 모듈, 18 = L0 leaf, 19..22 = IP5 채널 에뮬레이터, 23..28 = FER loop top과 하위 모듈, 29 = 시스템 빌드 F(`fer_top`, PS7 GP0와 IRQ) |
 | `pipeline.drawio` | 블록 단위(encode -> channel -> LLR 생성 -> decode), 기능 단위(호출 하나, codeword 하나), cycle 단위(core pipeline, layer/iteration 스케줄, 입출력과 encoder) |
 | `svg/architecture_p<N>.svg`, `svg/pipeline_p<N>.svg` | 페이지별 SVG |
 | `gen/arch.py`, `gen/pipe.py` | 생성 스크립트(spec). 라이브러리는 저장소의 `.claude/skills/hw-arch-drawio/scripts/`를 상대 경로로 import. `gen/pipe.py`는 `docs/spec/ip1sched.txt`를 읽는다 |
@@ -19,7 +19,7 @@
 
 | 페이지 | 내용 | 근거 |
 |---|---|---|
-| 1 system | ARM과 PS7 포트(계획, N5), DDR, IP3 `ldpc_enc_top`, IP1 `ldpc_dec_top`(안의 IP2 `llr_gen`), IP5 `chan_emu`와 FER loop top은 점선 계획 상자 | `rtl/l3/ldpc_dec_top.sv`, `ldpc_enc_top.sv`, `docs/spec/hierarchy.md` 1, 6, `ip1_arch.md` 8, `ip3_arch.md` 6 |
+| 1 system (build A) | ARM, PS7 포트(M_AXI_GP0, S_AXI_HP0/HP1, IRQ_F2P[1:0], FCLK/reset), PL interconnect(`ic_ctrl` 1 -> 2, `ic_hp0`/`ic_hp1` 1 -> 1, `irq_cat`), DDR, IP3 `ldpc_enc_top`(= `enc_0`), IP1 `ldpc_dec_top`(= `dec_0`, 안의 IP2 `llr_gen`). **PS7, interconnect, 인터럽트, 주소는 `fpga/sys/create_project.tcl`(BUILD=A) 기준이며 Vivado에서 만들어 보지 않았다(보드 미검증, 그림에 표시).** IP 포트와 폭은 RTL에서 | `rtl/l3/ldpc_dec_top.sv`, `ldpc_enc_top.sv`, `fpga/sys/src/ldpc_dec_bd.v`, `ldpc_enc_bd.v`, `fpga/sys/create_project.tcl`, `docs/spec/system.md` 1, `hierarchy.md` 1, 6, `ip1_arch.md` 8, `ip3_arch.md` 6 |
 | 2 ldpc_dec_top | u_axil, u_csr, call control(rcmd_q, ndone_q, nrdy_q, 종료와 stall event), u_rd, u_lg, u_ld, u_satf, u_core, u_op, u_wr | `rtl/l3/ldpc_dec_top.sv`, `hierarchy.md` 3.5, `ip1_arch.md` 8.6, 8.7 |
 | 3 ldpc_dec_csr | 주소 decode, descriptor 레지스터, LUT(lut_q), latch, 검사 단(cmul, 끝 주소), call state, ERR, 카운터, 결과, read mux | `rtl/l3/ldpc_dec_csr.sv`, `ip1_arch.md` 8.1, 8.2, 8.6, `ip2_arch.md` 3 |
 | 4 ldpc_dec_core | u_ctrl, RAM 5개(u_llr, u_app, u_r, u_q, u_hd), u_rsh, rold_q, u_cnu, u_vnu, g_wrot(P &lt; Z), u_et, 결과 레코드 | `rtl/l2/ldpc_dec_core.sv`, `hierarchy.md` 3.4, `ip1_arch.md` 6.8 |
@@ -47,8 +47,9 @@
 | 26 dp_gen | seed 단, A 단(상태), B 단(메시지) | `rtl/l1/dp_gen.sv`, `fer_arch.md` 2.2 |
 | 27 sm_seed | digit-serial `rng_seed` | `rtl/l0/sm_seed.sv`, `fer_arch.md` 2.1 |
 | 28 fer_cmp | join, popcount, frame 결과, 계수기, 정지 규칙 | `rtl/l1/fer_cmp.sv`, `fer_arch.md` 2.3, 3 |
+| 29 system (build F) | ARM, PS7 포트(M_AXI_GP0, IRQ_F2P[0], HP 미사용), `ic_ctrl` 1 -> 1, 셸 `fer_0`(`fer_bd`) 안의 `fer_top`(`axil_slave`, `fer_csr`, `fer_loop`). **1쪽과 같이 PS7과 interconnect는 스크립트(BUILD=F) 기준, 보드 미검증.** 한 bitstream에 다 넣지 않는 이유(FER loop 62~85 % [추정])는 그림 메모 | `rtl/l3/fer_top.sv`, `fpga/sys/src/fer_bd.v`, `fpga/sys/create_project.tcl`, `docs/spec/system.md` 1.2, 1.3 |
 
-- PS7 포트(M_AXI_GP0, S_AXI_HP), 인터커넥트, 드라이버는 아직 없다(N5). 1쪽에 "(plan)"으로만 그렸다. IP5 `chan_emu`와 FER loop top도 구현 전이라 점선 계획 상자다. (이 문장은 1쪽 기준이다. IP5와 FER loop는 G4 통과 뒤 19..28쪽에 RTL에서 읽어 그렸고, 1쪽의 계획 상자는 아직 고치지 않았다.) 19..28쪽의 출처는 2026-12-09 시점 RTL이다(커밋 id 없음, 각 페이지 머리 줄에 적음). 수치는 기본 빌드(G 10, WPS 4, OFD 16, DW 16, SFD 4, K 8192)이고 `[calc]`/`[measured]`는 `ip5_arch.md`, `fer_arch.md`의 표기를 따랐다.
+- 1쪽과 29쪽(2026-12-09, N5-2 스크립트 기준): PS7 포트, interconnect, 인터럽트 연결, 주소는 `fpga/sys/create_project.tcl`과 `docs/spec/system.md` 1절에서 읽어 그렸고 Vivado에서 block design을 만들어 보지 않았다(`system.md` 12절 UNVERIFIED). IP 쪽 포트 이름과 폭은 RTL과 셸(`fpga/sys/src/*_bd.v`)에서 확인했다(셸의 `s_axi` 주소는 16비트, top에는 하위 12비트). 이전 1쪽의 IP5와 FER loop 점선 계획 상자는 지웠고 FER loop는 29쪽(빌드 F)과 23..28쪽에 있다. 19..28쪽의 출처는 2026-12-09 시점 RTL이다(커밋 id 없음, 각 페이지 머리 줄에 적음). 수치는 기본 빌드(G 10, WPS 4, OFD 16, DW 16, SFD 4, K 8192)이고 `[calc]`/`[measured]`는 `ip5_arch.md`, `fer_arch.md`의 표기를 따랐다.
 - 합성하지 않았으므로 LUT, BRAM, timing 값은 그리지 않았다.
 
 ### pipeline.drawio

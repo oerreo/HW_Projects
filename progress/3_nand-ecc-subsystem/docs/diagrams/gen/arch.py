@@ -6,8 +6,8 @@
 Pages (system first, then the IP1 top and the modules below it, the shared bus modules, the IP3 top and the
 modules below it, the small leaves on one page; pure wrappers such as cnu_array / vnu_array are drawn on the
 page of their lane):
-   1 system          PS (plan), DDR, IP3 ldpc_enc_top, IP1 ldpc_dec_top with IP2 llr_gen inside; IP5 chan_emu and
-                     the FER loop top as plan only
+   1 system (build A) PS7 ports, PL interconnect (script basis, board unverified), DDR, IP3 ldpc_enc_top, IP1
+                     ldpc_dec_top with IP2 llr_gen inside (N5-2 board build A: GP0, HP0/HP1, IRQ_F2P[1:0])
    2 ldpc_dec_top    u_axil, u_csr, call control, u_rd, u_lg (llr_gen), u_ld (llr_load), u_satf, u_core, u_op, u_wr
    3 ldpc_dec_csr    address decode, descriptor registers, LLR table, latch, check stage, call state, ERR,
                      counters, results, read mux
@@ -39,6 +39,7 @@ page of their lane):
   26 dp_gen          seed stage, stage A (state), stage B (message)
   27 sm_seed         digit-serial rng_seed
   28 fer_cmp         join, popcount, frame record, counters, stop rule
+  29 system (build F) PS7 GP0 and IRQ_F2P[0] (script basis, board unverified), ic_ctrl 1 -> 1, fer_0 shell + fer_top
 
 Every name, width, depth and latency is taken from the RTL files named in each page's source line (commit below).
 Widths are written as the RTL expression and, after '=', the value of the default build (code m128: MB 8, NB 72,
@@ -64,79 +65,98 @@ def src(files, extra=''):
 # ---------------------------------------------------------------------------
 # 1 system
 # ---------------------------------------------------------------------------
-def system():
-    p = Page('1 system', 'nand-ecc-subsystem: IP1 decoder (with IP2 llr_gen), IP3 encoder, PS and DDR',
-             src(['rtl/l3/ldpc_dec_top.sv', 'rtl/l3/ldpc_enc_top.sv', 'docs/spec/hierarchy.md 1, 6',
-                  'ip1_arch.md 8', 'ip3_arch.md 6'],
-                 'IP ports from the RTL. PS ports, interconnect and drivers are not built yet (N5): drawn as plan. '
-                 'Default build m128 (N 9216, K 8192), P = Z = 128.'))
-    arm = p.box(20, 100, 200, 100, 'ARM Cortex-A9 (PS7)<br>bare-metal C (plan, N5):<br>driver, golden model,<br>'
-                'channel model', 'ext')
-    ddr = p.box(20, 560, 200, 200, 'DDR (PS DDR controller)<br><br>info bits: K/8 B / cw<br>codeword image: OS / cw<br>'
-                'LLR / index: N_B / cw<br>hard image: OS / cw<br>status: 8 B / cw', 'mem')
-    p.group(250, 80, 180, 700, 'PS7 ports (plan, N5)')
-    gp0 = p.box(270, 240, 140, 70, 'M_AXI_GP0<br>AXI4-Lite master<br>(plan)', 'ext')
-    hp = p.box(270, 560, 140, 110, 'S_AXI_HP<br>(AXI3, 64 bit)<br>one per IP<br>(plan)', 'ext')
+SYS_UNVER = ('PS7, interconnect, interrupt and address wiring: from fpga/sys/create_project.tcl (BUILD=A) and '
+             'fpga/sys/src/*_bd.v. Vivado was not run: script basis, board unverified (system.md 12).')
 
-    g3 = p.group(470, 80, 1250, 260, 'IP3 ldpc_enc_top (DDR batch encoder, page 14)', align='left')
-    c3 = p.box(500, 200, 170, 90, 'u_axil <b>axil_slave</b><br>u_csr <b>ldpc_enc_csr</b><br>+ call control', 'bus')
-    r3 = p.box(760, 210, 150, 70, 'u_rd<br><b>axi_rd_eng</b>', 'bus')
-    k3 = p.box(1000, 190, 230, 110, 'u_core <b>ldpc_enc_core</b><br>enc_acc, RG 2, OFD 2<br>'
+
+def system():
+    DX = 330
+    p = Page('1 system (build A)', 'nand-ecc-subsystem build A: IP1 decoder (with IP2 llr_gen) + IP3 encoder on the Zybo Z7-20 PS7 '
+             '(script basis, board unverified)',
+             src(['rtl/l3/ldpc_dec_top.sv', 'rtl/l3/ldpc_enc_top.sv', 'fpga/sys/src/ldpc_dec_bd.v', 'fpga/sys/src/ldpc_enc_bd.v',
+                  'fpga/sys/create_project.tcl', 'docs/spec/system.md 1', 'hierarchy.md 1, 6', 'ip1_arch.md 8', 'ip3_arch.md 6'],
+                 'IP ports from the RTL; PS7 side from the Tcl script, never built in Vivado (UNVERIFIED). '
+                 'Default build m128 (N 9216, K 8192), P = Z = 128. Build F (fer_top) is page 29.'))
+    arm = p.box(20, 100, 200, 100, 'ARM Cortex-A9 (PS7)<br>bare-metal C (fpga/sys/sw):<br>sys_a.c, drv.c, hal_xil.c,<br>'
+                'golden model, channel model', 'ext')
+    ddr = p.box(20, 440, 200, 340, 'DDR (PS DDR controller)<br><br>info bits: K/8 B / cw<br>codeword image: OS / cw<br>'
+                'LLR / index: N_B / cw<br>hard image: OS / cw<br>status: 8 B / cw<br><br>DMA area 2 MiB<br>(.bss, 64 B aligned)', 'mem')
+    p.group(250, 80, 180, 700, 'PS7 ports (script)')
+    gp0 = p.box(270, 150, 140, 60, 'M_AXI_GP0<br>AXI4-Lite master', 'ext')
+    irqp = p.box(270, 305, 140, 60, 'IRQ_F2P[1:0]<br>GIC ID 61, 62', 'ext')
+    hp1 = p.box(270, 450, 140, 70, 'S_AXI_HP1 (enc_0)<br>AXI3, 64 bit<br>to DDR', 'ext')
+    hp0 = p.box(270, 600, 140, 70, 'S_AXI_HP0 (dec_0)<br>AXI3, 64 bit<br>to DDR', 'ext')
+    p.box(270, 700, 140, 60, 'FCLK_CLK0 100 MHz<br>FCLK_RESET0_N<br>(-&gt; rst_ps7)', 'ext', fs=10)
+
+    p.group(470, 80, 220, 700, 'PL interconnect (script)')
+    icc = p.box(490, 130, 180, 100, '<b>ic_ctrl</b> 1 -&gt; 2<br>slot 0: dec_0 0x43C0_0000<br>slot 1: enc_0 0x43C1_0000<br>'
+                '64 KiB each', 'bus', fs=10)
+    icq = p.box(490, 305, 180, 60, '<b>irq_cat</b> (xlconcat)<br>In0 dec_0.irq, In1 enc_0.irq', 'bus', fs=10)
+    ich1 = p.box(490, 450, 180, 70, '<b>ic_hp1</b> 1 -&gt; 1<br>AXI4 -&gt; AXI3', 'bus', fs=10)
+    ich0 = p.box(490, 600, 180, 70, '<b>ic_hp0</b> 1 -&gt; 1<br>AXI4 -&gt; AXI3', 'bus', fs=10)
+    p.box(490, 700, 180, 60, 'rst_ps7 (proc_sys_reset)<br>peripheral_aresetn -&gt; rst_n', 'bus', fs=10)
+
+    g3 = p.group(470 + DX, 80, 1250, 260, 'IP3 ldpc_enc_top = enc_0 (shell ldpc_enc_bd, S_ADDR_W 16, IDW 6; page 14)', align='left')
+    c3 = p.box(500 + DX, 200, 170, 90, 'u_axil <b>axil_slave</b><br>u_csr <b>ldpc_enc_csr</b><br>+ call control', 'bus')
+    r3 = p.box(760 + DX, 210, 150, 70, 'u_rd<br><b>axi_rd_eng</b>', 'bus')
+    k3 = p.box(1000 + DX, 190, 230, 110, 'u_core <b>ldpc_enc_core</b><br>enc_acc, RG 2, OFD 2<br>'
                'cycle KB G + RG + NPB<br>= 146 / cw [calc]', 'dp')
-    w3 = p.box(1320, 210, 150, 70, 'u_wr<br><b>axi_wr_eng</b>', 'bus')
-    p.note(1500, 110, 200, 110, 'info K = 8192 bit<br>-&gt; codeword [u | p0 .. p7]<br>N = 9216 bit<br>'
+    w3 = p.box(1320 + DX, 210, 150, 70, 'u_wr<br><b>axi_wr_eng</b>', 'bus')
+    p.note(1500 + DX, 110, 200, 110, 'info K = 8192 bit<br>-&gt; codeword [u | p0 .. p7]<br>N = 9216 bit<br>'
            'one write command per cw<br>(OB 1152 B)')
     p.edge(c3, r3, 'rcmd_q', 'ctrl')
     p.edge(r3, k3, 'rd_data<br>[64]', 'data', tf=(245 - 190) / 110.0)
     p.edge(k3, w3, 'cw_data<br>[64]', 'data', sf=(245 - 190) / 110.0)
 
-    g1 = p.group(470, 390, 1250, 380, 'IP1 ldpc_dec_top (DDR batch decoder, page 2)', align='left')
-    c1 = p.box(500, 430, 170, 100, 'u_axil <b>axil_slave</b><br>u_csr <b>ldpc_dec_csr</b><br>LUT 64 x W_CH<br>'
+    g1 = p.group(470 + DX, 390, 1250, 380, 'IP1 ldpc_dec_top = dec_0 (shell ldpc_dec_bd, P 128, S_ADDR_W 16, IDW 6; page 2)', align='left')
+    c1 = p.box(500 + DX, 430, 170, 100, 'u_axil <b>axil_slave</b><br>u_csr <b>ldpc_dec_csr</b><br>LUT 64 x W_CH<br>'
                '+ call control', 'bus')
-    r1 = p.box(500, 620, 150, 70, 'u_rd<br><b>axi_rd_eng</b>', 'bus')
-    p.group(700, 580, 190, 150, 'IP2', align='left')
-    l1 = p.box(720, 610, 150, 90, 'u_lg <b>llr_gen</b><br>fmt 0 / 1 / 2<br>(page 9)', 'dp')
-    d1 = p.box(940, 620, 140, 70, 'u_ld<br><b>llr_load</b>', 'dp')
-    k1 = p.box(1140, 590, 220, 130, 'u_core <b>ldpc_dec_core</b><br>layered min-sum, ET<br>'
+    r1 = p.box(500 + DX, 620, 150, 70, 'u_rd<br><b>axi_rd_eng</b>', 'bus')
+    p.group(700 + DX, 580, 190, 150, 'IP2', align='left')
+    l1 = p.box(720 + DX, 610, 150, 90, 'u_lg <b>llr_gen</b><br>fmt 0 / 1 / 2<br>(page 9)', 'dp')
+    d1 = p.box(940 + DX, 620, 140, 70, 'u_ld<br><b>llr_load</b>', 'dp')
+    k1 = p.box(1140 + DX, 590, 220, 130, 'u_core <b>ldpc_dec_core</b><br>layered min-sum, ET<br>'
                '276 N + 40 cycles / cw<br>(ET stop at N) [calc]', 'dp')
-    o1 = p.box(1420, 620, 130, 70, 'u_op<br><b>out_pack</b>', 'dp')
-    w1 = p.box(1590, 620, 110, 70, 'u_wr<br><b>axi_wr_eng</b>', 'bus')
+    o1 = p.box(1420 + DX, 620, 130, 70, 'u_op<br><b>out_pack</b>', 'dp')
+    w1 = p.box(1590 + DX, 620, 110, 70, 'u_wr<br><b>axi_wr_eng</b>', 'bus')
     p.edge(c1, r1, 'rcmd_q', 'ctrl', s='b', t='t', sf=0.44, tf=(575 - 500) / 150.0)
-    p.edge(c1, l1, 'op_fmt, lut [384]', 'ctrl', s='r', t='t', sf=0.5, pts=[(795, 480)])
+    p.edge(c1, l1, 'op_fmt, lut [384]', 'ctrl', s='r', t='t', sf=0.5, pts=[(795 + DX, 480)])
     p.edge(r1, l1, 'rd_data<br>[64]', 'data', tf=(655 - 610) / 90.0)
     p.edge(l1, d1, 'lg_data<br>[128]', 'data', sf=(655 - 610) / 90.0)
     p.edge(d1, k1, 'llr_wdata<br>[768]', 'data', tf=(655 - 590) / 130.0)
     p.edge(k1, o1, 'hd_rdata<br>[128]', 'data', sf=(655 - 590) / 130.0)
     p.edge(o1, w1, 'wd_data<br>[64]', 'data')
 
-    pg = p.group(470, 810, 1250, 120, 'plan (not implemented): FER loop top, hierarchy.md 6.3, scope.md 5.1', align='left')
-    q = [p.box(500 + 205 * i, 850, 170, 60, t, 'ext') for i, t in enumerate([
-        'data PRNG<br>(plan)', 'ldpc_enc_core<br>(IP3 stream core)', '<b>chan_emu</b> (IP5)<br>(plan)',
-        'llr_gen (IP2)', 'ldpc_dec_core<br>(IP1 core)', 'compare, counters<br>(plan)'])]
-    for a, b in zip(q, q[1:]):
-        p.edge(a, b, '', 'status')
-
-    # PS side
+    # PS7 side and interconnect
     p.edge(arm, ddr, 'load / store', 'data', s='b', t='t', both=True)
-    p.edge(arm, gp0, 'register<br>access', 'ctrl', s='r', t='l', sf=0.8, pts=[(240, 180), (240, 275)], lpos=0.0)
-    p.edge(gp0, g3, 's_axi_* (AXI4-Lite)<br>addr [12], data [32]', 'ctrl', s='r', t='l',
-           tf=(275 - 80) / 260.0, both=True, lpos=0.0)
-    p.edge(gp0, g1, 's_axi_*', 'ctrl', s='b', t='l', sf=0.3, tf=(470 - 390) / 380.0, pts=[(312, 470)], both=True,
-           lpos=0.8)
-    p.edge(ddr, hp, 'HP reads<br>/ writes', 'data', s='r', t='l', sf=(615 - 560) / 200.0, both=True)
-    p.edge(hp, g1, 'm_axi_* (AXI4, data [64], IDW 6)', 'data', s='r', t='l', sf=0.5, tf=(615 - 390) / 380.0,
-           both=True, lpos=0.0, ldy=-14)
-    p.edge(hp, g3, 'm_axi_* [64]', 'data', s='t', t='l', sf=0.75, tf=(320 - 80) / 260.0, pts=[(375, 320)],
-           both=True, lpos=0.5)
-    p.edge(g3, arm, 'irq_o', 'status', s='l', t='r', sf=(140 - 80) / 260.0, tf=0.4, lpos=-0.7)
-    p.edge(g1, arm, 'irq_o (level)', 'status', s='l', t='r', sf=(420 - 390) / 380.0, tf=0.1,
-           pts=[(450, 420), (450, 110)], lpos=-0.3)
+    p.edge(arm, gp0, 'register<br>access', 'ctrl', s='r', t='l', sf=0.25, tf=0.25, pts=[(245, 125), (245, 165)], lpos=0.0)
+    p.edge(irqp, arm, 'irq', 'status', s='l', t='r', tf=0.9, pts=[(235, 335), (235, 190)], lpos=0.0)
+    p.edge(gp0, icc, 'GP0', 'ctrl', s='r', t='l', sf=0.5, tf=(180 - 130) / 100.0, both=True)
+    p.edge(icc, g3, 's_axi_*<br>addr [12], data [32]', 'ctrl', s='r', t='l', sf=0.5, tf=(180 - 80) / 260.0, both=True, lpos=0.0)
+    p.edge(icc, g1, 's_axi_*', 'ctrl', s='r', t='l', sf=0.85, tf=(440 - 390) / 380.0, pts=[(735, 215), (735, 440)], both=True,
+           lpos=0.9)
+    p.edge(g3, icq, '', 'status', s='l', t='r', sf=(327 - 80) / 260.0, tf=(327 - 305) / 60.0, lpos=0.0)
+    p.edge(g1, icq, '', 'status', s='l', t='r', sf=(410 - 390) / 380.0, tf=0.75, pts=[(770, 410), (770, 350)], lpos=-0.2)
+    p.edge(icq, irqp, 'dout [1:0]', 'status', s='l', t='r', sf=0.5, tf=0.5, lpos=0.0)
+    p.edge(ddr, hp1, '', 'data', s='r', t='l', sf=(485 - 440) / 340.0, tf=0.5, both=True)
+    p.edge(ddr, hp0, '', 'data', s='r', t='l', sf=(635 - 440) / 340.0, tf=0.5, both=True)
+    p.edge(hp1, ich1, 'AXI3', 'data', s='r', t='l', both=True)
+    p.edge(hp0, ich0, 'AXI3', 'data', s='r', t='l', both=True)
+    p.edge(ich1, g3, 'm_axi_* [64]<br>AXI4, IDW 6', 'data', s='r', t='b', tf=(826 - 800) / 1250.0, pts=[(705, 485), (705, 368), (826, 368)],
+           both=True, lpos=-0.75)
+    p.edge(ich0, g1, 'm_axi_* [64]<br>AXI4, IDW 6', 'data', s='r', t='l', tf=(635 - 390) / 380.0, both=True, lpos=0.0)
+
     p.note(20, 800, 410, 130,
            'Flow of the DDR batch calls (ip3_arch.md 6.3): ARM writes the information bits, IP3 writes the codeword '
            'images; the ARM (channel model, C) turns them into an LLR int8 / region index image; IP1 reads it '
            '(FLAGS.fmt 0 / 1 / 2) and writes the hard images and status records; the ARM compares with the golden. '
-           'In the FER loop (plan) IP5 replaces the ARM step.')
-    p.legend(LEG_X, 90)
+           'cache rule: flush before a call, invalidate after (system.md 6).')
+    p.note(450, 800, 1580, 130,
+           'UNVERIFIED (not built in Vivado, board not run): ' + SYS_UNVER + ' Burst limits: LEN &lt;= 15, INCR, ID 0, no 4 KiB crossing, so '
+           'the 1 -&gt; 1 interconnects only convert AXI4 to AXI3. Two HP ports, one per master (no arbitration). '
+           'One clock (FCLK_CLK0 100 MHz [requested]), peripheral_aresetn -&gt; rst_n of both IPs. irq_o = done_sticky (level), '
+           'the program waits on the level (no handler). The FER loop is a separate build F (page 29), not in this bitstream.')
+    p.legend(2080, 90)
     return p
 
 
@@ -1515,10 +1535,64 @@ def fer_cmp_page():
     return p
 
 
+# ---------------------------------------------------------------------------
+# 29 system (build F)
+# ---------------------------------------------------------------------------
+def system_f():
+    p = Page('29 system (build F)', 'nand-ecc-subsystem build F: FER loop top fer_top on the Zybo Z7-20 PS7 '
+             '(script basis, board unverified)',
+             src2(['rtl/l3/fer_top.sv', 'fpga/sys/src/fer_bd.v', 'fpga/sys/create_project.tcl', 'docs/spec/system.md 1.2, 1.3',
+                   'fer_arch.md 10'],
+                  'PS7 side from the Tcl script (BUILD=F), never built in Vivado (UNVERIFIED). Board parameters: FCLK_MHZ 100, '
+                  'G 10, P = Z = 128 (code m128); the other fer_top parameters keep their defaults (ADDR_W 12, DW 16, SFD 4, '
+                  'ENC_OFD 2, CE_OFD 16).'))
+    arm = p.box(20, 100, 200, 140, 'ARM Cortex-A9 (PS7)<br>bare-metal C (fpga/sys/sw):<br>sys_f.c, drv.c, hal_xil.c,<br>'
+                'table load, run control,<br>ARM replay (golden frame loop)<br>compares the 8 counters', 'ext')
+    p.group(250, 80, 180, 420, 'PS7 ports (script)')
+    gp0 = p.box(270, 150, 140, 60, 'M_AXI_GP0<br>AXI4-Lite master', 'ext')
+    irqp = p.box(270, 260, 140, 60, 'IRQ_F2P[0]<br>GIC ID 61', 'ext')
+    p.box(270, 350, 140, 60, 'S_AXI_HP0..3:<br>not used', 'ext', fs=10)
+    p.box(270, 425, 140, 60, 'FCLK_CLK0 100 MHz<br>FCLK_RESET0_N<br>(-&gt; rst_ps7)', 'ext', fs=10)
+
+    p.group(470, 80, 220, 420, 'PL interconnect (script)')
+    icc = p.box(490, 130, 180, 100, '<b>ic_ctrl</b> 1 -&gt; 1<br>slot 0: fer_0 0x43C0_0000<br>64 KiB', 'bus', fs=10)
+    p.box(490, 425, 180, 60, 'rst_ps7 (proc_sys_reset)<br>peripheral_aresetn -&gt; rst_n', 'bus', fs=10)
+    p.box(490, 350, 180, 60, 'no irq_cat: one irq_o<br>-&gt; IRQ_F2P directly', 'bus', fs=10)
+
+    g = p.group(800, 80, 1250, 420, 'fer_0 (shell fer_bd: aclk, aresetn, s_axi [addr 16], irq; S_ADDR_W 16, FCLK_MHZ 100, G 10, P 128)', align='left')
+    t = p.group(840, 130, 1170, 330, 'u_top <b>fer_top</b> (page 23): FCLK_MHZ 100, ADDR_W 12, G 10, P = Z = 128; shell passes s_axi addr [11:0]', align='left')
+    ax = p.box(880, 220, 170, 110, 'u_axil <b>axil_slave</b><br>ADDR_W 12, DATA_W 32<br>(page 12)', 'bus')
+    cs = p.box(1240, 190, 230, 170, 'u_csr <b>fer_csr</b><br>CTRL start / stop, STATUS,<br>ERR, LUT, TAB, counters<br>(page 25)', 'bus')
+    lp = p.box(1700, 190, 270, 170, 'u_loop <b>fer_loop</b><br>dp_gen, IP3 core, chan_emu (IP5),<br>llr_gen, IP1 core, out_pack,<br>fer_cmp<br>'
+               '(pages 24, 26 .. 28)<br>no AXI master, no DDR', 'dp')
+    p.edge(ax, cs, 'reg_we/re, reg_wa/ra [12],<br>reg_wd/rd [32]', 'ctrl', s='r', t='l', both=True, tf=0.5, sf=0.5)
+    p.edge(cs, lp, 'start, stop, cfg, lut [384],<br>tw_* (table)', 'ctrl', s='r', t='l', sf=0.3, tf=0.3)
+    p.edge(lp, cs, 'busy, done, c_* counters', 'status', s='l', t='r', sf=0.75, tf=0.75)
+
+    p.edge(arm, gp0, 'register<br>access', 'ctrl', s='r', t='l', sf=0.18, tf=0.25, pts=[(245, 125), (245, 165)], lpos=0.0)
+    p.edge(irqp, arm, 'irq', 'status', s='l', t='r', tf=0.9, pts=[(235, 290), (235, 226)], lpos=0.0)
+    p.edge(gp0, icc, 'GP0', 'ctrl', s='r', t='l', sf=0.5, tf=0.5, both=True)
+    p.edge(icc, g, 's_axi_*<br>addr [16 -&gt; 12], data [32]', 'ctrl', s='r', t='l', sf=0.5, tf=(180 - 80) / 420.0, both=True, lpos=0.0)
+    p.edge(g, irqp, 'irq_o = done_sticky (level)', 'status', s='l', t='r', sf=0.5, tf=0.5, lpos=0.0)
+
+    p.note(20, 530, 410, 150,
+           'Flow of an FER run (fer_arch.md 10.3, system.md 5.3): the ARM loads the channel table (TAB, CH_CFG, SOF, LUT), '
+           'writes SEED / F0 / NFR / MAX_FE / ITER_MAX / FLAGS, starts the loop (CTRL = 1) and waits on STATUS or the irq level; '
+           'the loop makes frames, encodes, applies the channel, decodes and compares on its own; the ARM reads the counters '
+           '(LO before HI) and compares them with its own replay of the same frames.')
+    p.note(450, 560, 1580, 120,
+           'UNVERIFIED (not built in Vivado, board not run): PS7 block, interconnect, interrupt wiring and address from '
+           'fpga/sys/create_project.tcl (BUILD=F) and fpga/sys/src/fer_bd.v. The whole FER loop is 62 .. 85 % of the XC7Z020 [estimate, '
+           'no synthesis], so it is a bitstream of its own (build A is page 1). No HP port: nothing in fer_top reads or writes DDR. '
+           'Fallback if it does not fit: G 5 or P 64 (fer_arch.md 8; P 64 has no fer_top-level simulation evidence).')
+    p.legend(2080, 90)
+    return p
+
+
 PAGES = [system, dec_top, dec_csr, dec_core, dec_ctrl, cnu, vnu, etu, lgen, lload, opack, axil, engines, enc_top,
          enc_csr, enc_core, enc_acc, leaves,
          ce_core, xo_page, ce_lane_page, ce_tmem_page,
-         fer_top_page, fer_loop_page, fer_csr_page, dp_gen_page, sm_seed_page, fer_cmp_page]
+         fer_top_page, fer_loop_page, fer_csr_page, dp_gen_page, sm_seed_page, fer_cmp_page, system_f]
 
 
 if __name__ == '__main__':

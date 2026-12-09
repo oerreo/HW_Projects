@@ -173,7 +173,7 @@
 - 한계: top TB는 run 마지막 cycle 근처의 쓰기를 만들지 않음(단독 TB가 다룸). 자원 [추정] CSR 약 800 FF, 0.5k~0.6k LUT. 100 MHz timing 미확인. 1쪽(system) 그림의 IP5/FER loop는 아직 "plan" 상자.
 - 다음: N5 시스템 통합(G5).
 
-## 2026-12-09: N5-1, N5-2 시스템 통합(G5) 준비 완료, 사용자 빌드 대기  [notion: pending]
+## 2026-12-09: N5-1, N5-2 시스템 통합(G5) 준비 완료, 사용자 빌드 대기  [notion: synced]
 - 결정(오케스트레이터): 보드 빌드를 둘로 나눔. 빌드 A = `ldpc_dec_top` + `ldpc_enc_top`(DDR batch, workload A), 빌드 F = `fer_top`(FER loop). 근거: FER loop 전체가 XC7Z020의 62~85 % [추정]라 한 bitstream에 다 넣지 않는다.
 - N5-1(hw-worker): `spec/system.md`, `fpga/sys/sw/`(hal, 드라이버, 빌드 A/F 프로그램), `fpga/sys/test/`(호스트 테스트, IP C 모델), `tb/sys_a`, `tb/sys_f`, cfg 6개(29 run). 보드 프로그램 소스를 수정 없이 DPI로 실제 top RTL 위에서 실행(`io32`가 AXI-Lite BFM을 구동, HP memory model의 저장소는 C cache 모델의 DDR image라 flush/invalidate 누락이 비교에서 드러남). RTL과 `model/src` 수정 없음, 통합 중 RTL bug 없음.
 - N5-1 결과(수퍼바이저 재실행): 전체 회귀 **652 run fails 0**(wall 1,919 s), lint files 39 경고 0, `make test` PASS, 호스트 테스트 16항목 PASS. [agent 보고] 빌드 A codeword 6,066개(t8 4,010, s32 760, m128 1,296), 입력 형식 0/1/2, mask 0/1/3/7, batch 1~64. 빌드 F 계수기 8개가 ARM replay와 일치(replay frame 3,363). 음성 시험(결함 주입 4종, 대기 한도, watchdog)이 기대대로 검출.
