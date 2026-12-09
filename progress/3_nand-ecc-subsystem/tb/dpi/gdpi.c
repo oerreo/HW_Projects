@@ -15,6 +15,7 @@
 #include "svdpi.h"
 #include "gapi.h"
 #include "llr.h"
+#include "rng.h"
 
 /* ---------------------------------------------------------------- helpers */
 static char *slurp(const char *path)
@@ -315,3 +316,36 @@ int gd_ch_lut(void *h, int r)
   const llrlut_t *L = g_ch_lut(h);
   return (r < 0 || r >= g_ch_info(h, G_NREG)) ? -128 : L->lut[r];
 }
+
+/* ---------------------------------------------------------------- RNG and cell sampler (N4-12, IP5 chan_emu) */
+/* raw xoshiro128** words of rng_seed(seed, stream) (g_rng_words); returns nw or -1 */
+int gd_rng_words(unsigned long long seed, unsigned long long stream, const svOpenArrayHandle w, int nw)
+{
+  uint32_t *p;
+  if (nw < 0 || asize(w) < nw) return -1;
+  p = malloc(sizeof *p * (size_t)(nw > 0 ? nw : 1));
+  if (!p) return -1;
+  g_rng_words(seed, stream, p, nw);
+  out_arr(w, p, nw, sizeof *p);
+  free(p);
+  return nw;
+}
+/* generator state after rng_seed(seed, stream) and skip calls of rng_next: s[0..3] (rng_t.s). The channel part of
+ * the frame of g_frame starts with skip = ceil(k / 32) (message words, numeric.md 2), skip = 0 when zero_cw */
+int gd_rng_state(unsigned long long seed, unsigned long long stream, int skip, const svOpenArrayHandle s)
+{
+  rng_t r;
+  int i;
+  if (skip < 0 || asize(s) < 4) return -1;
+  rng_seed(&r, seed, stream);
+  for (i = 0; i < skip; i++) (void)rng_next(&r);
+  out_arr(s, r.s, 4, sizeof r.s[0]);
+  return 0;
+}
+/* sampling table T[s][j] (g_ch_T), state of a cell (g_ch_state), grid region of a cell (g_ch_q, numeric.md 3.2) */
+unsigned int gd_ch_T(void *h, int s, int j)
+{
+  return (s < 0 || s >= g_ch_info(h, G_NSTATE) || j < 0 || j >= g_ch_info(h, G_NPT)) ? 0u : g_ch_T(h, s, j);
+}
+int gd_ch_state(void *h, int bit, unsigned int r1) { return g_ch_state(h, bit, r1); }
+int gd_ch_q(void *h, int bit, unsigned int r1, unsigned int u) { return g_ch_q(h, bit, r1, u); }

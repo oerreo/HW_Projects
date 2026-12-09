@@ -139,3 +139,16 @@
 - 정리: `~/claude-trace/research/rt/t` 비움(툴 임시 파일), `sim/mut/rtl410`(mutant 사본) 삭제.
 - 미확인: 합성 자원과 100 MHz timing(IP3 parity XOR 사슬과 beat 선택 경로, IP2 LUT), 보드 HP 포트 대역, `ENC_RATE` 검사 자체의 시험.
 - 다음: N4-12 IP5 `chan_emu`, N4-13 FER loop top. IP2/IP3 다이어그램(draw.io, `docs/diagrams/`).
+
+## 2026-12-09: N4-12 IP5 `chan_emu` stream core G4 통과  [notion: pending]
+- 한 일(hw-worker): 스펙 `spec/ip5_arch.md`, RTL `rtl/l0/{xo_gen,ce_state,ce_tmem}.sv`, `rtl/l1/ce_lane.sv`, `rtl/l2/chan_emu_core.sv`, TB 5개(모두 watchdog), cfg 7개(run 54), DPI 함수 추가(`gd_rng_words`, `gd_rng_state`, `gd_ch_T`, `gd_ch_state`, `gd_ch_q`), mutation 정의 30개(`sim/mut/m412.py`). 커밋하지 않음(미검증).
+- 상태: **G4 미실행.** 2026-12-09 00:56부터 Questa vsim이 시작 배너 뒤 CPU 0 %로 멈춤(checkout 대기로 추정). agent 3회(15, 20, 25분)와 수퍼바이저 1회(이미 통과한 `sync_fifo`, 4분) 모두 timeout. 확인된 것은 새 RTL 5개의 `vlog`/`vopt -lint=full` 오류 0, 경고 0(agent 보고)뿐.
+- 초안과 달라진 것(agent 결정, 검수 전): golden `g_frame`과 frame 단위 bit-exact가 되려면 lane별 독립 발생기가 아니라 frame마다 하나의 순차 stream이어야 해서, cycle당 2G word를 내는 `xo_gen`(GF(2) jump 행렬)으로 바꿈. 기본 G 10. 자원 [추정]: 약 6.5k~10k LUT로 `scope.md`의 3k~5k보다 큼.
+- 조치: 10분 간격으로 작은 시험을 돌려 시뮬레이터가 응답하면 알리는 대기 job을 둠(최대 10시간). 응답하면 새 TB 7개 → lint → 전체 회귀 → mutation 순서로 검수.
+- 05:22 시뮬레이터 응답 재개(대기 job 14번째 시도). 수퍼바이저 검수 결과:
+  - 새 test 7개(`xo_gen`, `ce_state`, `ce_tmem`, `ce_lane`, `chan_emu_core_{t8,s32,m128}`) 42 run PASS, mismatch 0. 전체 회귀 **565 run fails 0**(wall 1,401 s), `make test` PASS, lint 파일 33 경고 0 오류 0.
+  - [측정] frame 간격과 LAT0가 계산과 일치: m128 G 10 922 cycle / 15 cycle.
+  - mutation 30/30 검출.
+  - 고친 것(TB만, RTL 변경 없음): `tb_ce_tmem` 검사 시점이 한 cycle 일렀음(처음 6 run FAIL의 원인). `tb_chan_emu_core` watchdog이 idle 대기 구간을 보지 않아 mutant C6에서 600 s timeout → 조건을 넓힌 뒤 C6 KILLED, core 19 run 재통과.
+- 남은 것: 자원 [추정] 6.5k~10k LUT(합성 수치 없음), timing 미확인. m128 frame 수가 적음 → N4-13 FER loop TB에서 보강.
+- 다음: N4-13 FER loop top(data PRNG, IP3 → IP5 → IP2 → IP1, CSR).

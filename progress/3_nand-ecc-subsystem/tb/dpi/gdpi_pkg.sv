@@ -87,4 +87,15 @@ package gdpi_pkg;
   import "DPI-C" function int gd_ch_llr(input chandle h, input int q);
   import "DPI-C" function int gd_ch_lut(input chandle h, input int r);
 
+  // ---- RNG and cell sampler (N4-12, IP5 chan_emu): raw xoshiro128** words of rng_seed(seed, stream) (returns nw),
+  // generator state s[0..3] after skip words (the channel part of gd_frame starts at skip = ceil(k / 32), 0 when
+  // zero_cw), table T[s][j] (0 outside), state of a cell from its first word, grid region q of a cell
+  import "DPI-C" function int gd_rng_words(input longint unsigned seed, input longint unsigned stream,
+                                           inout int unsigned w[], input int nw);
+  import "DPI-C" function int gd_rng_state(input longint unsigned seed, input longint unsigned stream,
+                                           input int skip, inout int unsigned s[]);
+  import "DPI-C" function int unsigned gd_ch_T(input chandle h, input int s, input int j);
+  import "DPI-C" function int gd_ch_state(input chandle h, input int bit_v, input int unsigned r1);
+  import "DPI-C" function int gd_ch_q(input chandle h, input int bit_v, input int unsigned r1, input int unsigned u);
+
 endpackage

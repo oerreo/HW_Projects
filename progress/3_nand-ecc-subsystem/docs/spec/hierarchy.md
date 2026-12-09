@@ -217,8 +217,15 @@ L3  ldpc_enc_top      IP3 top: axil_slave + ldpc_enc_csr + axi_rd_eng + ldpc_enc
 | `ldpc_enc_top` | `FCLK_MHZ`, `ADDR_W`, `IDW`, `MAX_BURST`, `OUTS`, `RD_FIFO`, `WR_FIFO`, `OFD`, `RG` | `s_axi_*`, `m_axi_*`(64 bit, HP 하나), `irq_o` | CYCLES = e − s | `gd_encode`, `gd_pack_bits` |
 - 검증: `tb/enc_acc`, `tb/ldpc_enc_core`, `tb/ldpc_enc_csr`, `tb/ldpc_enc_top`, cfg `sim/tests/{enc_acc,ldpc_enc_core,ldpc_enc_top}_{t8,s32,m128}.cfg`, `ldpc_enc_csr_{t8,m128}.cfg`. 결과는 `ip3_arch.md` 7절.
 
-### 6.3 IP5 `chan_emu` (PL 채널 에뮬레이터, D8)
-- 책임: codeword bit 스트림 → 셀마다 xoshiro128** 두 출력(r1, u) → state 선택(`state_of[bit][r1 >> (32 − other_bits)]`) → 이산 역CDF로 grid region q(`numeric.md` 3.2). G lane 병렬(G = 8 [추정]).
-- 인터페이스 초안: 설정(seed, stream, 표 T[s][j] uint32 x npt ≤ 63 x state 수, 적재는 CSR 또는 DDR), 입력 codeword bit 스트림(IP3에서), 출력 q 스트림(IP2로). FER loop top이 data PRNG → IP3 → IP5 → IP2 → IP1 → 비교/계수기를 묶는다(`scope.md` 5.1).
-- golden: `g_rng_words`, `g_ch_state`, `g_ch_q`, `g_frame`(frame 단위 bit-exact, `numeric.md` 2절의 소비 순서).
-- 선행 조건: IP1 G4 후 착수(결정 D8), IP2, IP3. 보드 FER loop의 bit-exact 확인은 앞쪽 1e5 codeword의 C replay(`scope.md` 5.1).
+### 6.3 IP5 `chan_emu` (PL 채널 에뮬레이터, D8) (N4-12 stream core G4 통과 2026-12-09, 원본 `ip5_arch.md`)
+- 책임: codeword bit 스트림 → 셀마다 xoshiro128** 두 출력(r1, u) → state 선택(`state_of[bit][r1 >> (32 − other_bits)]`) → 이산 역CDF로 grid region q(`numeric.md` 3.2). frame마다 하나의 sequential stream(C `g_frame`과 같은 소비 순서), cycle당 G 셀.
+- 초안과 달라진 점(N4-12): (1) lane별 독립 발생기 대신 하나의 stream을 cycle당 2G word 만드는 발생기(lane별 seed로는 C frame과 bit-exact가 안 됨). (2) G = 10(기본, parameter 1/2/5/10): 출력 beat(`llr_gen` 형식 2, 10 셀)가 cycle당 하나. (3) seed 처리와 메시지 word는 IP5 밖(N4-13 data PRNG). IP5는 frame의 첫 셀 시점 상태를 state channel로 받는다. (4) 표 적재는 write 포트(CSR 연결은 N4-13), DDR 적재 없음.
+
+| 모듈 | 계층 | parameter | 포트 요약 | latency | golden |
+|---|---|---|---|---|---|
+| `xo_gen` | L0 | `NW`(word/advance), `WPS`(단당 step, NW의 약수) | `ld_i`, `ld_st_i[128]`, `adv_i` → `wv_o`, `w_o[NW·32]` | `LATENCY = NW/WPS + 1` | `gd_rng_words`, `gd_rng_state` |
+| `ce_state` | L0 | - | `bit_i`, `r1_top_i[2]`, `ob_i[2]`, `sof_i[24]` → `s_o[3]` (조합) | 0 | `gd_ch_state` |
+| `ce_tmem` | L0 | `NS`(2, 4, 8) | 쓰기 `we_i`, `ws_i[3]`, `wj_i[6]`, `wd_i[32]`; 단별 읽기 포트 6개 `re_i[6]`, `rs_i[18]`, `rm_i[36]` → `rd_o[192]` (`ram_sdp` x 6) | 1 | TB 모델 |
+| `ce_lane` | L1 | - | `cfg_npt_i[6]`, `cfg_ob_i[2]`, `cfg_sof_i[24]`, `tw_*`, `in_v_i`, `bit_i`, `r1_i[32]`, `u_i[32]` → `q_v_o`, `q_o[6]` | `LATENCY = 7`, 1 셀/cycle | `gd_ch_q` |
+| `chan_emu_core` | L2 | `G`(1, 2, 5, 10), `WPS`, `OFD`(≥ 2); `ldpc_code_pkg`의 N | `cfg_*`, `tw_*`, state `st_valid_i/st_ready_o/st_i[128]`, 입력 `in_valid_i/in_ready_o/in_data_i[64]`(IP3 출력 형식), 출력 `out_valid_o/out_ready_i/out_data_o[64]/out_last_o`(`llr_gen` 형식 2), `idle_o` | 처리율 NGR = ceil(N/G) cycle/codeword(m128 G 10: 922), 첫 입력 → 첫 출력 R + XL + 8 | `gd_frame`(frame 단위 bit-exact) |
+- 남은 것(N4-13): CSR/AXI wrapper(표 창, `cfg_*`, busy 중 쓰기 규칙), FER loop top(data PRNG → IP3 → IP5 → IP2 → IP1 → 비교/계수기, IP5 state FIFO). 보드 FER loop의 bit-exact 확인은 앞쪽 1e5 codeword의 C replay(`scope.md` 5.1).
