@@ -18,7 +18,7 @@
 | latency | 첫 입력 beat → 첫 출력 beat LAT0 = R + XL + LL + 1 [계산 = 측정, 6.2]: G 10 15 cycle |
 | 표 | T[s][j](uint32, s < 8, j < 63) lane마다 사본 1벌, 이진 탐색 단계별 메모리 6개로 나눔(3.3). 적재는 단순 write 포트 `tw_*`(cycle당 한 항목, idle에서), 설정 `cfg_npt_i`, `cfg_ob_i`, `cfg_sof_i`는 정적 입력 → N4-13에서 CSR에 연결 |
 | 프레임 상태 | state channel(valid/ready, 128 bit): frame의 첫 셀 시점 xoshiro 상태(= C에서 rng_seed 뒤 메시지 word ceil(K/32)개를 쓴 상태). seed 처리(splitmix64)와 메시지 word는 N4-13의 data PRNG가 맡는다 |
-| 자원 (G 10) | FF 약 7.3k [계산], 표 161,280 bit(16,128 x 10) [계산], LUT 약 7k~9k [추정](7절). DSP 0 |
+| 자원 (G 10) | FF 약 7.3k [계산], 표 161,280 bit(16,128 x 10) [계산], LUT 약 6.5k~10k [추정](표 메모리 매핑에 따라, 7.2). DSP 0 |
 
 ## 2. 연산과 소비 순서 (`numeric.md` 2절, 3.2)
 
