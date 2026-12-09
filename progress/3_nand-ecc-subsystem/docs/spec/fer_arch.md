@@ -1,10 +1,11 @@
 # FER loop top 마이크로아키텍처: `fer_loop` (N4-13)
 
-상태: **stream/제어 top G4 통과(수퍼바이저 재실행 확인: 회귀 605 run fails 0, lint 0)** (2026-12-09, N4-13; 결과 7절). 이 문서가 PL 안의 Monte Carlo FER loop(`scope.md` 5.1)의 구조, 포트, latency, 계수기 정의, 검증 계획의 원본이다. 모듈 목록은 `hierarchy.md` 6.4. AXI-Lite CSR 연결(`fer_csr`, `fer_top`)은 이 문서 9절의 "남은 것"이다.
+상태: **stream/제어 top G4 통과(수퍼바이저 재실행 확인: 회귀 605 run fails 0, lint 0)** (2026-12-09, N4-13; 결과 7절). 이 문서가 PL 안의 Monte Carlo FER loop(`scope.md` 5.1)의 구조, 포트, latency, 계수기 정의, 검증 계획의 원본이다. 모듈 목록은 `hierarchy.md` 6.4. AXI-Lite CSR과 top(`fer_csr`, `fer_top`, N4-14)은 10절: G4 통과(수퍼바이저 재실행 확인 2026-12-09: 회귀 623 run fails 0, lint 0, mutation 24/24 검출. 검수에서 done_sticky 우선순위를 고침, 10.2).
 
 - 근거: `scope.md` 5.1(FER loop), `ip5_arch.md` 8절(N4-13에 넘기는 것), `ip3_arch.md`(IP3 stream core), `ip2_arch.md`(형식 2), `ip1_arch.md`/`hierarchy.md` 3.4(decoder core), `numeric.md` 2절(난수 소비 순서).
 - golden: `model/tools/fer.c`의 frame 루프 하나(점 하나, decoder 하나), frame = `g_frame`(`gd_frame`), 복호 = `g_decode`(`gd_decode`), seed = `rng_seed`(`gd_rng_state`, `gd_rng_words`). DPI 함수는 새로 추가하지 않았다. `model/src`는 바꾸지 않았다.
 - 표기: **[계산]** 식이나 RTL 구조에서 센 값, **[측정]** Questa 시뮬레이션에서 잰 값, **[추정]** 가정이 들어간 값. 합성 수치는 없다.
+- 그림(draw.io, 2026-12-09, RTL에서 읽어 그림): `docs/diagrams/architecture.drawio` 23쪽 `fer_top`, 24쪽 `fer_loop`, 25쪽 `fer_csr`, 26쪽 `dp_gen`, 27쪽 `sm_seed`, 28쪽 `fer_cmp`(`svg/architecture_p23.svg` .. `p28.svg`). 생성: `docs/diagrams/gen/arch.py`. `fer_csr`의 run 제어 상태와 busy 중 쓰기 규칙은 Mermaid(`docs/diagrams/fer_csr_run.md`). IP5(`chan_emu_core`)는 `ip5_arch.md`의 그림 참조.
 
 ## 1. 요약
 
@@ -219,6 +220,120 @@ frame 간격(정상 상태) = 단계 간격의 최대. 100 MHz 기준 codeword/s
 - timing: 새 RTL에서 긴 경로 후보는 `sm_seed`의 16 x 64 곱 + 64 bit 덧셈(한 cycle)과 `dp_gen`의 2 step + scrambler(덧셈 2개 직렬, m_data는 조합 출력이고 IP3 입력 레지스터까지). 100 MHz 미확인. DW를 8로 줄이면 곱이 절반(seed latency 41, frame 간격 m128은 그대로 131) [계산].
 
 ## 9. 남은 것
-- AXI-Lite CSR(`fer_csr` + `axil_slave`, 표 창 `TAB[s][j]`, LUT 창, `cfg_*`, 계수기 읽기 64 bit 쌍, busy 중 쓰기 규칙 `ip2_arch.md` 3절) → `fer_top`.
+- (N4-14에서 완료, 10절) AXI-Lite CSR `fer_csr` + `fer_top`. frame 결과(`fr_*`)는 CSR로 읽지 않는다(C replay용 출력이 필요해지면 FIFO와 창을 더한다).
 - `fer.c`의 `hist`, `cls_err`, `okh/udh`, raw BER 계수. raw BER는 IP5 출력 q와 cw bit가 필요하다(hard LUT 부호 대 cw).
 - 보드 C replay(`scope.md` 5.1).
+
+## 10. AXI4-Lite CSR와 top: `fer_csr`, `fer_top` (N4-14)
+
+- 파일: `rtl/l3/fer_csr.sv`(레지스터와 규칙), `rtl/l3/fer_top.sv`(`axil_slave` + `fer_csr` + `fer_loop` 인스턴스와 배선만, 자기 로직 없음). `fer_loop`와 그 하위, `axil_slave`는 수정하지 않았다.
+- 틀은 IP1/IP3 CSR(`ip1_arch.md` 8.1, 8.6, `ip3_arch.md` 6)과 같다: `axil_slave`의 strobe(한 cycle에 쓰기 하나, 읽기 하나), 같은 cycle의 읽기는 쓰기 전 상태, 정의되지 않은 주소는 0을 읽고 쓰기는 무시, 주소 [1:0]과 WSTRB 무시, 응답 OKAY, 예약 bit는 저장하지 않고 0을 읽음, ERR은 W1C(같은 cycle이면 set 우선), done_sticky와 `irq_o = done_sticky`(레벨).
+- parameter: `fer_top` = `FCLK_MHZ`(100), `ADDR_W`(12, 12..32: TAB 창이 0x800..0xFFF), `G`, `DW`, `SFD`, `ENC_OFD`, `CE_OFD`, `P`, `SH_PIPE`, `QD`, `ET_LAT`(`fer_loop`로 전달). `fer_csr` = `ADDR_W`, `FCLK_MHZ`(1..255), `G`(CONFIG 표시용 1..15), `W_CH`(2..8). 잘못된 값은 elaboration 실패.
+
+### 10.1 레지스터 맵 (AXI4-Lite, 32 bit)
+| offset | 이름 | 접근 | reset | 내용 |
+|---|---|---|---|---|
+| 0x000 | ID | R | 0x46450001 | [31:16] 0x4645("FE"), [15:0] 버전 1 |
+| 0x004 | CONFIG | R | | [7:0] FCLK_MHZ, [11:8] W_CH, [15:12] G, [23:20] log2 Z |
+| 0x008 | CTRL | W | | bit0 start, bit1 stop. 읽으면 0 |
+| 0x00C | STATUS | R | 0 | bit0 busy(`fer_loop` busy 또는 done cycle), bit1 done_sticky, bit2 err_any(ERR ≠ 0) |
+| 0x010 | ERR | R/W1C | 0 | bit0 START_BUSY, bit1 BAD_CFG, bit2 CFG_BUSY, bit3 TAB_BUSY, bit4 LUT_BUSY, bit5 LLR_RANGE |
+| 0x014 | RUNS | R | 0 | 끝난 run 수(`done_o` 수) |
+| 0x024 | CODE_ID | R | | [7:0] MB, [15:8] NB |
+| 0x028 | CODE_HASH | R | | IP1/IP3와 같은 shift 표 FNV-1a 32 |
+| 0x040 / 0x044 | SEED_LO / SEED_HI | RW | 0 | `cfg_seed`[31:0] / [63:32] (`fer.c`의 점 seed `seed ^ (p << 48)`) |
+| 0x048 / 0x04C | F0_LO / F0_HI | RW | 0 | 첫 stream `cfg_f0` |
+| 0x050 | NFR | RW | 0 | frame 수(0이면 frame 없이 끝남) |
+| 0x054 | MAX_FE | RW | 0 | 오류 frame 상한(0 = 없음) |
+| 0x058 | ITER_MAX | RW | 20 | 32 bit 그대로 저장(IP1과 같은 aliasing 방지). 유효 1..63, loop에는 [5:0] |
+| 0x05C | FLAGS | RW | 0x1 | [1:0] et(0 none, 1 ET-A, 2 ET-B, 3 = BAD_CFG), [2] zero_cw. [31:3]은 저장하지 않음 |
+| 0x060 | CH_CFG | RW | 0 | [5:0] npt, [9:8] ob(other bits). 나머지 저장하지 않음 |
+| 0x064 | SOF | RW | 0 | [23:0] state_of 표(`ip5_arch.md` 3.2) |
+| 0x080 | FRAMES | R | 0 | `cnt_frames` |
+| 0x084 | FE | R | 0 | `cnt_fe` |
+| 0x088 | FE_INFO | R | 0 | `cnt_fe_info` |
+| 0x08C | UNDET | R | 0 | `cnt_undet` |
+| 0x090 | OK | R | 0 | `cnt_ok` |
+| 0x094 | ITMAX_OK | R | 0 | [5:0] `cnt_itmax_ok` |
+| 0x098 | RANGE | R | 0 | `cnt_range`(LUT가 포화 저장되므로 항상 0이어야 함) |
+| 0x0A0 / 0x0A4 | BE_LO / BE_HI | R | 0 | `cnt_be`(48 bit) 쌍 |
+| 0x0A8 / 0x0AC | ITERS_LO / ITERS_HI | R | 0 | `cnt_iters`(40 bit) 쌍 |
+| 0x0B0 / 0x0B4 | CYC_LO / CYC_HI | R | 0 | `cyc`(48 bit, run의 busy cycle 수) 쌍 |
+| 0x100 + 4 i | LUT[i] | RW | 0 | i = 0..63, IP2 형식 2 표 `full[q]`. 쓰기는 [7:0]을 int8로 받아 golden 포화(`g_llr_sat`) 저장, 범위 밖이면 LLR_RANGE. 읽기는 부호 확장(`ip2_arch.md` 3과 같음) |
+| 0x800 + 4 (64 s + j) | TAB[s][j] | W | | s = 0..7, j = 0..62: IP5 표 항목(`tw_*`, `ip5_arch.md` 5). 쓰기 전용, 읽으면 0. j = 63은 항목이 아니므로 정의되지 않은 주소(무시, 오류 없음) |
+- 계수기는 `fer_loop`의 것을 그대로 읽는다(start에서 `fer_loop`가 0으로, done부터 최종). 표 값의 read-back이 없는 이유: 표는 `ce_tmem`(lane마다 한 벌, 쓰기 포트만)에 있고 CSR에 사본을 두면 16,128 bit가 늘어난다 [계산]. 표가 맞는지는 결과(계수기)로 확인한다.
+
+### 10.2 규칙
+- 그림: run 제어 상태(IDLE/BUSY/DONE_CYCLE), `done_sticky`, 주소별 쓰기 규칙(busy 중 무시와 ERR)은 `docs/diagrams/fer_csr_run.md`(Mermaid). 블록 배선은 `architecture.drawio` 25쪽.
+- "busy" = `fer_loop` `busy_o`(start cycle s의 다음 cycle s + 1부터 마지막 busy cycle e까지). STATUS.busy는 여기에 done cycle(e + 1)을 더한 값이다: done cycle에는 `busy_o` = 0이지만 done_sticky가 아직 0이라, 이렇게 해야 "STATUS.busy = 0이면 done_sticky = 1"이 성립한다(PS polling이 끝과 done을 한 번에 본다).
+- **start**: idle에서 CTRL bit0 = 1이면 그 쓰기 cycle s에 `start_o`(조합). ITER_MAX ∉ 1..63 또는 et = 3이면 시작하지 않고 BAD_CFG(초안에 없던 검사: `ldpc_dec_csr`의 BAD_DESC 중 같은 두 조건). busy 중 start는 START_BUSY, 무시(`fer_loop` FL_START가 나지 않음).
+- **stop**: busy 중 CTRL bit1 = 1이면 `stop_o` 1 cycle(`fer_loop` 3절: 새 frame을 시작하지 않고, 시작한 frame은 끝까지 세어 끝냄). idle의 stop은 무시(오류 없음). start와 stop이 같은 쓰기면 idle에서는 start만, busy에서는 stop과 START_BUSY.
+- **done_sticky**: `fer_loop` `done_o`에서 set, busy가 아닐 때의 CTRL 쓰기(값 무관)로 clear. done cycle에는 set이 우선하고, 그 cycle에 받아들여진 start(`start_o`)만 clear한다(새 run의 시작). 이유: stop이나 CTRL = 0 쓰기가 우연히 done cycle에 도착하면 done_sticky가 지워져 irq가 오르지 않기 때문이다(2026-12-09 수퍼바이저 검수에서 수정, 처음 구현은 clear 우선). irq 응답(ack)은 CTRL = 0 쓰기 또는 다음 start.
+- **busy 중 쓰기**: 설정 레지스터(0x040..0x064), LUT, TAB 쓰기는 무시하고 각각 CFG_BUSY, LUT_BUSY, TAB_BUSY를 세운다(`ip2_arch.md` 3의 LUT 규칙을 설정 전체로 넓힘). 그래서 `cfg_*`, `lut_o`, 표는 run 내내 고정이고(`fer_loop` FL_CFG, FL_TWBUSY가 나지 않음) 진행 중 run의 결과는 바뀌지 않는다. busy 중 범위 밖 LUT 쓰기는 LUT_BUSY만 세운다. seed/f0/nfr/max_fe는 `fer_loop`가 start에서 표본하므로 busy 중 써도 run에는 영향이 없지만, 규칙을 하나로 두기 위해 같이 막았다(다음 run 설정은 done 뒤에 쓴다).
+- ERR의 모든 원인이 쓰기이므로(쓰기 strobe는 cycle당 하나) 같은 bit의 W1C와 set이 한 cycle에 겹치는 일은 없다. RTL은 그래도 set 우선으로 쓴다.
+- **계수기 읽기와 일관성**: 32 bit 계수기는 읽기 한 번이 한 cycle의 표본이다. 32 bit를 넘는 값(BE 48, ITERS 40, CYC 48 bit)은 X_LO, X_HI 쌍으로 읽는다. **X_LO 읽기가 그 strobe cycle의 전체 값을 잡고 상위 부분을 shadow 레지스터에 둔다. X_HI는 그 shadow를 돌려준다.** 그래서 LO → HI 순서로 읽으면 run 중에 계수기가 바뀌어도 {HI, LO}는 한 cycle의 값이다(HI만 읽으면 마지막 LO 읽기 시점의 값, reset 뒤 0). 쌍마다 shadow가 따로 있어 쌍을 섞어 읽어도 된다. 서로 다른 레지스터는 다른 cycle의 표본이다: 계수기 전체를 한 시점으로 보려면 done 뒤(done_sticky = 1)에 읽는다. 읽기의 부작용은 `axil_slave`가 AR마다 strobe를 한 번만 내므로 R 채널이 밀려도 한 번이다.
+- reset: 레지스터 전부 0(ITER_MAX 20, FLAGS 0x1 제외). ID/CONFIG/CODE_ID/CODE_HASH는 상수. 시뮬레이션 검사 `FC_DONE`(busy 중 done).
+
+### 10.3 PS 순서 (한 run)
+1. (채널 조건이 바뀌었을 때) TAB 504번(npt 항목만 쓰면 8 · npt번), CH_CFG, SOF, LUT 64번. ERR.LLR_RANGE 확인.
+2. SEED_LO/HI, F0_LO/HI, NFR, MAX_FE, ITER_MAX, FLAGS 중 바뀐 것.
+3. ERR W1C(선택), CTRL = 1. ERR.BAD_CFG면 시작하지 않은 것.
+4. 끝 대기: STATUS polling(busy = 0이면 done_sticky = 1) 또는 irq. 중간 진행은 FRAMES, FE와 쌍(LO → HI)으로 볼 수 있다. 일찍 끝내려면 CTRL = 2.
+5. 계수기 전부, ERR. CTRL = 0으로 irq ack(또는 다음 start).
+- `fer.c` 대응: SEED = `seed ^ (p << 48)`(점 p), F0 = 그 점의 첫 stream, NFR = max_frames, MAX_FE = max_fe. 결과의 `frames, fe, fe_info, undet, fe_ok, be_info, iters, itmax_ok`가 3절의 계수기다.
+- 걸리는 시간 [계산]: TAB 504 + LUT 64 + 설정 약 10 = 약 580번 쓰기. `axil_slave`는 응답을 기다리는 master에서 3 cycle/쓰기이므로 PL 쪽만 약 1,740 cycle(100 MHz 17 µs). PS의 AXI GP 쓰기 지연은 보드에서 잰다(미측정).
+
+### 10.4 검증 (G4)
+| TB | 비교 | 벡터 |
+|---|---|---|
+| `tb/fer_csr` (`sim/tests/fer_csr.cfg`) | 매 cycle(negedge) 레지스터 모델과 `rd_data_o`, `start_o`, `stop_o`, `done_sticky_o`, `cfg_*` 전부, `lut_o`, `tw_*` | `fer_loop` handshake 모델(start → busy random 길이 → done, stop 뒤 단축), 계수기 입력 random 전폭(LO와 HI 읽기 사이에도 바뀜). strobe 직접(매 cycle random 쓰기/읽기, 모든 상대 시점) 또는 `axil_slave` + BFM(VALID/READY 지연 random 0..8, BFM 읽기 값도 모델과 비교). 주소: 레지스터 전부, 비정렬, 정의되지 않은 주소, LUT 창, TAB 창(j = 63 포함). 값: ITER_MAX 0/1/63/64/2^32−1, et 3, LUT int8 범위 안/밖. coverage 항목 26~28개가 모두 나와야 PASS |
+| `tb/fer_top` (`sim/tests/fer_top_{t8,s32,m128}.cfg`) | AXI-Lite BFM만으로 10.3 순서. 끝에 BFM으로 읽은 계수기 전부(FRAMES, FE, FE_INFO, UNDET, OK, ITMAX_OK, BE 쌍, ITERS 쌍) 대 `fer.c` frame 루프 DPI golden(`tb_fer_loop`와 같은 golden), RANGE = 0, CYC 쌍 = busy cycle 수, RUNS, STATUS, ERR(예상 원인과 정확히 같음), 설정 read-back(= run의 값). frame 결과는 hierarchy(`u_loop.fr_*`)로 frame 단위 비교 | 채널 7종(hard/soft), ITER_MAX/ET 목록, zero_cw, max_fe, stop(CTRL), 연속 run(표 재적재와 재사용), busy 중 설정/LUT/TAB/start 쓰기(무시, ERR, 결과 불변), 쌍 읽기(LO 시점 값과 같음, run 중 감소 없음), 거절된 start(BAD_CFG: STATUS 0x4, 계수기 불변), 끝 대기 polling과 irq, irq ack. G 10/5/1, DW 1/16, SFD 2 |
+- watchdog: 두 top TB 모두 run이 열려 있는 동안(start_o부터 done_o까지, 보낼 것이 없고 done만 기다리는 구간 포함) frame 결과나 loop 내부 stream handshake가 `+WDOG` cycle 동안 없으면 `TB_TIMEOUT`. BFM은 handshake마다 자체 timeout(AXIL_TIMEOUT).
+- 시점: TB 입력은 posedge non-blocking, 검사는 negedge. `fer_csr` TB의 모델은 비교 뒤 한 cycle 진행한다(DUT가 다음 posedge에 표본).
+- busy 중 쓰기 시험의 경계: top TB는 "결과가 3개 이상 남았고 stop/max_fe 종료가 없는" 동안에만 busy 중 쓰기와 stop을 보낸다(BFM 쓰기가 run 끝 뒤에 도착하면 그것은 idle 쓰기라 시험 의도와 다름). run의 마지막 cycle에 걸친 쓰기 시점은 `fer_csr` TB(매 cycle random)가 다룬다.
+
+### 10.5 mutation
+- `sim/mut/m414.py`(C1~C20 `fer_csr`, T1~T3 `fer_top`), 실행 `sim/mut/run414.sh`(MS, MT, ONLY, TMO). 결과는 10.6.
+
+### 10.6 결과
+2026-12-09 hw-worker 실행(Questa). 수퍼바이저 재실행 전.
+
+| test | run | 결과 | 내용 |
+|---|---|---|---|
+| `fer_csr` | 9 | PASS 9 | 직접 strobe 4 run(10만~30만 cycle, 매 cycle 비교), AXI-Lite BFM 4 run(BFM 읽기 7,582~19,863개 비교, VALID/READY 지연 0..8), W_CH 4/8, G 5, `bad_g0` elaboration 실패. mismatch 0, coverage 항목 전부 |
+| `fer_top_t8` | 5 | PASS 5 | 38 run, frame 960(오류 frame 463, decoder 실패 469, undet 14), busy 중 무시된 쓰기 116, stop 8, 쌍 읽기 342, 거절된 start 7, irq 대기 22. G 10/5/1, DW 1/16, SFD 2 |
+| `fer_top_s32` | 2 | PASS 2 | 10 run, frame 105(오류 71), busy 중 쓰기 22, stop 4, 쌍 읽기 114 |
+| `fer_top_m128` | 2 | PASS 2 | 5 run, frame 30(오류 14), busy 중 쓰기 13, stop 1, 쌍 읽기 54 |
+- BFM으로 읽은 계수기(FRAMES, FE, FE_INFO, UNDET, OK, ITMAX_OK, BE, ITERS)가 run마다 `fer.c` frame 루프 golden과 mismatch 0, RANGE 0, CYC = busy cycle 수, frame 단위 비교 mismatch 0. busy 중 쓰기는 ERR 해당 bit를 세우고 결과와 설정 read-back을 바꾸지 않았다.
+- 전체 회귀: `REGRESSION: tier=all runs=623 fails=0 wall=2492.3s`(기존 605 + 새 18, `sim/regression_all.log`).
+- lint: `LINT: files=39 tops=35 warnings=0 errors=0`.
+- mutation 23개(`sim/mut/m414.out`, test `fer_csr`의 q_dir/q_axi/dir_short/axi_fast와 `fer_top_t8`의 q_t8/t8_mix): **23 KILLED, 동치 0**.
+
+| mutant | 내용 | 검출 |
+|---|---|---|
+| C1, C2 | busy 중 설정 / LUT 쓰기 저장 | `fer_csr` cfg_outputs, `fer_top_t8` |
+| C3, C17 | busy 중 TAB 쓰기 전달 / j = 63 전달 | `fer_csr` table_write (C3는 `fer_top_t8`에서 FL_TWBUSY도) |
+| C4 | busy 중 start 통과 | `fer_csr`, `fer_top_t8` |
+| C5, C6 | ITER_MAX > 63, et 3 허용 | `fer_csr` start, `fer_top_t8`(거절된 start) |
+| C7 | idle stop 통과 | `fer_csr`, `fer_top_t8`(예상하지 않은 stop_o) |
+| C8 | done cycle에 받아들여진 start가 있어도 done이 우선 | `fer_csr`만(done cycle의 CTRL 쓰기는 top TB에서 만들지 않음) |
+| C21 | done cycle의 모든 CTRL 쓰기가 done을 지움(처음 구현의 동작) | `fer_csr`만 |
+| C9, C12, C20 | W1C 없음, LUT 범위 경계, busy 중 범위 밖 LLR_RANGE | `fer_csr`, `fer_top_t8` |
+| C10, C11 | shadow를 HI 읽기에서 잡음, HI 즉시값 | `fer_csr`만(t8 run의 계수기 상위 bit는 0이라 top에서는 같음) |
+| C13, C14, C15, C19 | LUT 부호 확장 없음, zero_cw 0, seed 반쪽 교환, ob bit 위치 | `fer_csr`, `fer_top_t8`(C13, C19는 read-back, C14, C15는 golden) |
+| C16 | STATUS.busy에 done cycle 없음 | `fer_csr`, `fer_top_t8`(polling 뒤 done_sticky) |
+| C18 | RUNS를 start에서 셈 | `fer_csr`만 |
+| T1 | irq가 done 펄스 | `fer_top_t8` |
+| T2 | stop 배선 끊김 | `fer_top_t8`(stop 뒤 frame 발행 수) |
+| T3 | OK 계수기 배선 | `fer_top_t8`(golden) |
+
+### 10.7 자원 [계산/추정]
+| 부분 | FF [계산] | LUT [추정] |
+|---|---|---|
+| `fer_csr` 설정 | SEED/F0 128 + NFR/MAX_FE/ITER_MAX 96 + FLAGS 3 + CH_CFG 8 + SOF 24 = 259 | 쓰기 enable 디코드 약 30 |
+| `fer_csr` LUT | 64 x W_CH(6) = 384 | 포화 약 20, 읽기 mux 64:1 x 6 약 70 |
+| `fer_csr` 제어, ERR, RUNS, shadow | done 1 + ERR 6 + RUNS 32 + shadow 16 + 8 + 16 = 79 | RUNS 덧셈 약 32 |
+| `fer_csr` 읽기 mux | 0 | 약 45 입력 x 32 bit: 약 300~400 |
+| `axil_slave` | 약 85 (주소 2 x 12, data 2 x 32, 상태 5) | 약 20 |
+| 합 | 약 800 | 약 0.5k~0.6k |
+- FER loop 전체(8절 33k~45k LUT [추정])에 비해 1~2 %. timing: 읽기 mux(6단 정도)와 `start_o` 조합 경로(`axil_slave` 출력 flop → 주소 디코드 → `cfg_ok` → `fer_loop` start → `dp_gen`/`fer_cmp` 표본)가 후보다. 100 MHz 미확인 [추정: 문제 없을 것으로 보지만 합성 전].

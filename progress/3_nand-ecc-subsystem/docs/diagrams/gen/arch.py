@@ -28,6 +28,17 @@ page of their lane):
   16 ldpc_enc_core   column assembly, state IN / WAIT / PAR, enc_acc, parity beat select, output FIFO
   17 enc_acc         group phase, row shifters, row sums lam_q, parity network
   18 L0 leaves       cyc_shift, popcnt, sync_fifo, ram_sdp, dec_rom
+  IP5 channel emulator and the FER loop (G4 passed, N4-12 .. N4-14):
+  19 chan_emu_core   issue control, bit buffer, state buffer, xo_gen, ce_lane x G, sideband delay line, pack, output FIFO
+  20 xo_gen          recurrence (J XOR tree), word pipeline (NST stages), scrambler, valid pipeline
+  21 ce_lane         ce_state, six search stages, ce_tmem read ports, output register
+  22 ce_tmem         write decode, six ram_sdp split by search stage
+  23 fer_top         axil_slave + fer_csr + fer_loop (wiring only)
+  24 fer_loop        dp_gen x 2, state FIFO, encoder, chan_emu_core, llr_gen, llr_load, decoder, out_pack, fer_cmp, loop control
+  25 fer_csr         address decode, configuration registers, LUT, table write port, run control, ERR, shadows, read mux
+  26 dp_gen          seed stage, stage A (state), stage B (message)
+  27 sm_seed         digit-serial rng_seed
+  28 fer_cmp         join, popcount, frame record, counters, stop rule
 
 Every name, width, depth and latency is taken from the RTL files named in each page's source line (commit below).
 Widths are written as the RTL expression and, after '=', the value of the default build (code m128: MB 8, NB 72,
@@ -1049,8 +1060,466 @@ def leaves():
     return p
 
 
+# ---------------------------------------------------------------------------
+# IP5 channel emulator (pages 19 .. 22) and the FER loop (pages 23 .. 28)
+# ---------------------------------------------------------------------------
+SRC2 = 'RTL of 2026-12-09 (N4-12 / N4-14 G4)'
+
+
+def src2(files, extra=''):
+    return 'Source: %s, %s.%s' % (', '.join(files), SRC2, (' ' + extra) if extra else '')
+
+
+# ---------------------------------------------------------------------------
+# 19 chan_emu_core
+# ---------------------------------------------------------------------------
+def ce_core():
+    p = Page('19 chan_emu_core', 'chan_emu_core: IP5 channel emulator stream core (instances, wiring, control)',
+             src2(['rtl/l2/chan_emu_core.sv', 'docs/spec/ip5_arch.md 3.5, 4'],
+                  'Default G 10, WPS 4, OFD 16: NW = 2 G = 20, XL = NW / WPS + 1 = 6, LL = 7, PL = XL + LL = 13, R = 10 / G = 1, '
+                  'BW = 64 + G - 1 = 73; m128 N = 9216: NOB 144, NQB 922, NGR 922.'))
+    g = p.group(140, 80, 1500, 520, 'chan_emu_core', align='left')
+    ctl = p.box(200, 130, 380, 140, 'issue control (reset)<br>nb_q [7], ibc_q [8], rem_q [14], ipc_q [1], ifl_q [5],<br>'
+                'nst_v_q<br>have = nb_q != 0 &amp;&amp; (nb_q &gt;= G || nb_q = rem_q)<br>cred = f_level + ifl_q + push_i &lt;= OFD<br>'
+                'iss = have &amp;&amp; (!first || nst_v_q) &amp;&amp; cred', 'ctrl')
+    xo = p.box(680, 140, 200, 110, 'u_xo <b>xo_gen</b><br>NW 20, WPS 4<br>LATENCY XL = 6<br>(page 20)', 'dp')
+    ln = p.box(980, 140, 190, 110, 'g_lane[l].u_ln x G (10)<br><b>ce_lane</b><br>LATENCY LL = 7<br>(page 21)', 'dp')
+    pk = p.box(1260, 140, 140, 110, 'pack<br>R = 1: beat [60] = G x [6]<br>(R &gt; 1: pk_q, opc_q)', 'dp')
+    of = p.box(1480, 140, 140, 110, 'u_of<br><b>sync_fifo</b><br>W 61, DEPTH OFD 16<br>{dlast_p, beat}', 'mem')
+    bb = p.box(200, 340, 200, 90, 'bit buffer<br>bb_q [BW = 73]<br>(enable: iss, in_hs)', 'dp')
+    sb = p.box(200, 490, 1160, 80, 'sideband delay line: dd[0 .. PL], dv_q [PL:1] (reset)<br>dd[k] = {last, push, lane mask [G], bits [G]} '
+               '[DW = 2 G + 2 = 22]; PL = 13 stages, advance with dv_q[k-1] (stage 1: iss)', 'dp')
+    st = p.box(680, 340, 200, 70, 'nst_q [128]<br>frame state buffer (1 entry)', 'dp')
+    p.port(bb, 'in_valid_i, in_data_i [64]', 'l', 0.4, 'data', length=150)
+    p.port(ctl, 'in_ready_o, st_ready_o', 'l', 0.4, 'ctrl', out=True, length=150)
+    p.port(ctl, 'idle_o', 't', 0.15, 'status', out=True, length=50)
+    p.port(st, 'st_valid_i, st_i [128]', 'r', 0.5, 'data', length=760)
+    p.port(ln, 'cfg_npt_i [6], cfg_ob_i [2],<br>cfg_sof_i [24]', 't', 0.25, 'ctrl', length=40)
+    p.port(ln, 'tw_en_i, tw_s_i [3],<br>tw_j_i [6], tw_d_i [32]', 't', 0.8, 'ctrl', length=40)
+    p.port(of, 'out_valid_o,<br>out_data_o [64],<br>out_last_o', 'r', 0.3, 'data', out=True, length=130)
+    p.port(of, 'out_ready_i', 'r', 0.8, 'ctrl', length=120)
+    p.edge(ctl, xo, 'iss (adv_i),<br>iss &amp;&amp; first (ld_i)', 'ctrl')
+    p.edge(st, xo, 'ld_st_i [128]', 'data', s='t', t='b')
+    p.edge(ctl, st, 'st_hs, iss &amp;&amp; first', 'ctrl', s='b', t='l', sf=0.85, lpos=0.6)
+    p.edge(ctl, bb, 'iss, gv, in_hs, nb_a', 'ctrl', s='b', t='t', sf=0.15, tf=0.285)
+    p.edge(xo, ln, 'w_o<br>[NW*32 = 640]', 'data', sf=0.3, tf=0.3)
+    p.edge(xo, ln, 'wv_o', 'ctrl', sf=0.8, tf=0.8)
+    p.edge(ln, pk, 'q_o [6] x G<br>(masked dmsk_p)', 'data')
+    p.edge(pk, of, 'beat [60],<br>dlast_p', 'data')
+    p.edge(bb, sb, 'dd[0]', 'status', s='b', t='t', sf=0.5, tf=0.087)
+    p.edge(sb, ln, 'dbit_x = dd[XL] bits [G]', 'status', s='t', t='b', sf=0.754, tf=0.5, lpos=0.6)
+    p.edge(sb, pk, 'dmsk_p, dpush_p, dlast_p = dd[PL]', 'status', s='t', t='b', sf=0.974, tf=0.5, lpos=0.4, ldy=-60)
+    p.edge(sb, of, 'f_push = dv_q[PL] &amp;&amp; dpush_p', 'ctrl', s='r', t='b', sf=0.5, tf=0.5, pts=[(1550, 530)], lpos=-0.4)
+    p.edge(of, ctl, 'f_level [5] (credit)', 'status', s='t', t='t', sf=0.5, tf=0.5, pts=[(1550, 92), (390, 92)], lpos=0.0)
+    p.note(140, 620, 1500, 75,
+           'Group = G cells (bits) issued per cycle; cell l of a group takes r1 = w_o[64 l +: 32] and u = w_o[64 l + 32 +: 32] XL cycles '
+           'after the issue (the bit comes from dd[XL]). No stall inside the pipeline: a group that pushes a beat is issued only if '
+           'f_level + ifl_q + 1 &lt;= OFD (full rate needs OFD &gt;= PL + 2 = 15 for R = 1). Cycles per codeword NGR = ceil(N / G) '
+           '(m128 G 10: 922) and LAT0 = R + PL + 1 = 15 are [calc = measured], ip5_arch.md 4, 6.2. cfg_* and tw_* only while idle_o = 1.')
+    p.legend(LEG_X, 90)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# 20 xo_gen
+# ---------------------------------------------------------------------------
+def xo_page():
+    p = Page('20 xo_gen', 'xo_gen: xoshiro128** word generator, NW words per advance (internal)',
+             src2(['rtl/l0/xo_gen.sv', 'docs/spec/ip5_arch.md 3.1'],
+                  'NW 20 (G 10), WPS 4: NST = NW / WPS = 5 stages, LATENCY = NST + 1 = 6. State {s[3], s[2], s[1], s[0]} as rng_t.s.'))
+    p.group(140, 80, 1500, 560, 'xo_gen', align='left')
+    mx = p.box(205, 150, 150, 70, 'base [128]<br>= ld_i ? ld_st_i : st_q', 'dp')
+    jt = p.box(440, 150, 240, 70, 'next state (comb.)<br>nxt[i] = ^(base &amp; J[i])<br>J = step^NW, jmat at elaboration', 'dp')
+    sq = p.box(770, 150, 160, 70, 'st_q [128]<br>(enable: adv_i, ld_i)', 'dp')
+    p.port(mx, 'ld_st_i [128]', 'l', 0.3, 'data', length=140)
+    p.port(mx, 'ld_i', 'l', 0.75, 'ctrl', length=140)
+    p.edge(mx, jt, 'base [128]', 'data')
+    p.edge(jt, sq, 'nxt [128]', 'data')
+    p.edge(sq, mx, 'st_q [128] (recurrence)', 'data', s='t', t='t', pts=[(850, 112), (280, 112)], lpos=0.0)
+    stg = []
+    for k in range(5):
+        if k == 0:
+            t = 'g_st[0]<br>sin = base<br>WPS (4) steps<br>sx_q[0] [128]<br>s1_q[0] [WPS*32]'
+        else:
+            t = 'g_st[%d]<br>sin = sx_q[%d]<br>WPS (4) steps<br>sx_q[%d] [128]<br>s1_q[%d] += WPS x [32]' % (k, k - 1, k, k)
+        stg.append(p.box(205 + 200 * k, 330, 140, 100, t, 'dp'))
+    p.edge(mx, stg[0], 'sin = base', 'data', s='b', t='t')
+    for a, b in zip(stg, stg[1:]):
+        p.edge(a, b, 'sx_q [128],<br>s1_q', 'data')
+    sc = p.box(1260, 330, 220, 100, 'scrambler (one per word)<br>w_q[t] = scr(s1_q[NST-1][t])<br>t = 0 .. NW-1<br>scr(s) = ((s * 5) rotl 7) * 9', 'dp')
+    p.edge(stg[4], sc, 's1_q[NST-1]<br>[NW*32 = 640]', 'data')
+    p.port(sc, 'w_o [NW*32 = 640]<br>(word t = w_o[32 t +: 32])', 'r', 0.5, 'data', out=True, length=110)
+    ct = p.box(205, 510, 620, 90, 'ven = {v_q, adv_i}<br>v_q [NST:1], wv_q (reset); stage k computes when ven[k]<br>LATENCY = NST + 1 = 6', 'ctrl')
+    p.port(ct, 'adv_i', 'l', 0.5, 'ctrl', length=60)
+    p.port(ct, 'wv_o', 'b', 0.9, 'ctrl', out=True, length=30)
+    p.edge(ct, stg[2], 'ven[k] enables stage k<br>(k = 0 .. NST-1)', 'ctrl', s='t', t='b', sf=0.76, tf=0.5, lpos=-0.2)
+    p.edge(ct, sc, 'ven[NST]', 'ctrl', s='r', t='b', sf=0.5, tf=0.5, pts=[(1370, 555)], lpos=-0.3)
+    p.note(1000, 140, 500, 130,
+           'Recurrence and word path are separate: st_q <- J * base is one flat XOR tree (J has 7,442 ones, at most 70 per row: LUT6 '
+           'tree depth 3, [calc] ip5calc.txt via ip5_arch.md 3.1), while the NW words come from NST stages of WPS steps each. '
+           'Simulation checks XO_X (X on ld_i / adv_i) and XO_NOLD (advance before the first load). st_q has no reset: the caller loads '
+           'a state for every frame.')
+    p.legend(LEG_X, 90)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# 21 ce_lane
+# ---------------------------------------------------------------------------
+def ce_lane_page():
+    p = Page('21 ce_lane', 'ce_lane: one channel-emulator lane, cell (bit, r1, u) -> grid region q (internal)',
+             src2(['rtl/l1/ce_lane.sv', 'rtl/l0/ce_state.sv', 'docs/spec/ip5_arch.md 3.2, 3.4'],
+                  'LATENCY 7, one cell per cycle, no stall. Stage k reads memory k-1 and decides bit 6-k of q (6-step binary search).'))
+    p.group(140, 80, 1500, 700, 'ce_lane', align='left')
+    us = p.box(200, 150, 170, 90, 'u_st <b>ce_state</b> (comb.)<br>s0 [3] = sof[3 {bit, idx} +: 3]<br>idx from r1_top [1:0], ob', 'dp')
+    tm = p.box(200, 330, 1080, 90, 'u_tm <b>ce_tmem</b> NS 8 (page 22): six ram_sdp, memory k = 8 &lt;&lt; k words x 32 bit '
+               '(k = 0 .. 5), registered read (RD_LAT 1)<br>read port k: re[k], rs[k] = state [3], rm[k] = decided q bits', 'mem')
+    stg = []
+    for k in range(1, 7):
+        step = 1 << (6 - k)
+        jt = 'j = q_q + %d' % (step - 1) if step > 1 else 'j = q_q'
+        stg.append(p.box(200 + 190 * (k - 1), 500, 130, 110,
+                         'S%d (c + %d)<br>regs u_q, s_q, q_q<br>%s<br>take = j &lt; npt<br>&amp;&amp; u_q &gt;= rd[%d]' % (k, k, jt, k - 1), 'dp'))
+    out = p.box(1400, 500, 150, 100, 'qo_q [6], qv_q<br>(registered, cycle c + 7)', 'dp')
+    p.port(us, 'in_v_i', 'l', 0.2, 'ctrl', length=60)
+    p.port(us, 'bit_i, r1_i [32]<br>(only [31:30] used)', 't', 0.5, 'data', length=60)
+    p.port(us, 'cfg_ob_i [2], cfg_sof_i [24]', 'r', 0.5, 'ctrl', length=190)
+    p.port(stg[0], 'u_i [32]', 'b', 0.3, 'data', length=50)
+    p.port(stg[2], 'cfg_npt_i [6] (all stages)', 'b', 0.5, 'ctrl', length=50)
+    p.port(tm, 'tw_en_i, tw_s_i [3], tw_j_i [6],<br>tw_d_i [32]', 'r', 0.5, 'ctrl', length=200)
+    p.port(out, 'q_o [6], q_v_o', 'r', 0.5, 'data', out=True, length=90)
+    p.edge(us, tm, 'rs[0] = s0, re[0] = in_v_i,<br>rm[0] = 0', 'ctrl', s='b', t='t', sf=0.5, tf=(285 - 200) / 1080.0, lpos=0.0)
+    p.edge(us, stg[0], 's0 [3], u_i, q = 0', 'data', s='l', t='l', sf=0.75, tf=0.5, pts=[(170, 218), (170, 555)], lpos=0.0)
+    for i in range(6):
+        x = 200 + 190 * i
+        p.edge(tm, stg[i], 'rd[%d] [32]' % i, 'data', s='b', t='t', sf=(x + 39 - 200) / 1080.0, tf=0.3)
+    for i in range(5):
+        x = 200 + 190 * i
+        p.edge(stg[i], tm, 're, rs, rm [%d]' % (i + 1), 'ctrl', s='t', t='b', sf=0.72, tf=(x + 94 - 200) / 1080.0)
+        p.edge(stg[i], stg[i + 1], 'u, s, qn', 'data')
+    p.edge(stg[5], out, 'qn[6], v_q[6]', 'data')
+    p.note(200, 690, 1080, 60,
+           'Cycle c: ce_state, read memory 0. Cycle c + k (k = 1 .. 5): compare u with the word of memory k-1, read memory k at {s, q bits}. '
+           'Cycle c + 6: last compare. q_v_o at c + 7. qn[k] = take ? q_q + 2^(6-k) : q_q. Exact count when T[s][0 .. npt-1] is non-decreasing. '
+           'Reset: only the valid pipeline v_q, qv_q.')
+    p.legend(LEG_X, 90)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# 22 ce_tmem
+# ---------------------------------------------------------------------------
+def ce_tmem_page():
+    p = Page('22 ce_tmem', 'ce_tmem: sampling table T[s][j] of one lane, split by binary-search stage (internal)',
+             src2(['rtl/l0/ce_tmem.sv', 'docs/spec/ip5_arch.md 3.3'],
+                  'NS 8 (SW = 3): memory k holds NS * 2^k words of 32 bit; 8 + 16 + 32 + 64 + 128 + 256 = 504 words = 16,128 bit [calc]. '
+                  'Contents are not reset.'))
+    p.group(140, 80, 1500, 660, 'ce_tmem', align='left')
+    dc = p.box(200, 260, 270, 240, 'write decode + write bus (comb.)<br>j1 = wj_i + 1 [7]<br>tz = ctz(j1) (6 if none)<br>wm = j1 &gt;&gt; (tz + 1) [6]<br>'
+               'we[k] = we_i &amp;&amp; tz = 5 - k<br>&amp;&amp; ws_i &gt;&gt; SW = 0<br>wa[k] = {ws_i[SW-1:0], wm[k-1:0]}<br>wdata = wd_i [32] (all)', 'ctrl')
+    p.port(dc, 'we_i, ws_i [3], wj_i [6]', 'l', 0.3, 'ctrl', length=130)
+    p.port(dc, 'wd_i [32]', 'l', 0.75, 'data', length=130)
+    for k in range(6):
+        y = 130 + 100 * k
+        m = p.box(720, y, 230, 80, 'g_m[%d].u_ram <b>ram_sdp</b><br>W 32, DEPTH NS &lt;&lt; %d = %d, RD_LAT 1' % (k, k, 8 << k), 'mem')
+        p.edge(dc, m, 'we[%d], wa, wd_i' % k, 'ctrl', s='r', t='l', sf=0.08 + 0.16 * k, tf=0.5, lpos=0.7)
+        if k == 0:
+            rin = 're_i[0], rs_i[2:0]'
+        else:
+            rin = 're_i[%d], rs_i[%d:%d], rm_i[%d:%d]' % (k, 3 * k + 2, 3 * k, 6 * k + k - 1, 6 * k)
+        p.port(m, rin, 'r', 0.3, 'ctrl', length=240)
+        p.port(m, 'rd_o[%d:%d]' % (32 * k + 31, 32 * k), 'r', 0.75, 'data', out=True, length=240)
+    p.note(180, 540, 400, 170,
+           'Stage k of the 6-step search probes only grid indices j with j + 1 = an odd multiple of 2^(5-k) (stage 0: j = 31; stage 1: 15, 47; '
+           '... stage 5: the even j), so a state\'s 63 entries are split over six memories. Read address of port k = {state, m} with '
+           'm = the k bits of q already decided (MSB first). j = 63 and s &gt;= NS have no word: such a write is ignored and '
+           'CE_TW is raised in simulation.')
+    p.legend(LEG_X, 90)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# 23 fer_top
+# ---------------------------------------------------------------------------
+def fer_top_page():
+    p = Page('23 fer_top', 'fer_top: FER loop top with AXI4-Lite register interface (instances and wiring only)',
+             src2(['rtl/l3/fer_top.sv', 'docs/spec/fer_arch.md 10', 'hierarchy.md 6.4'],
+                  'FCLK_MHZ 100, ADDR_W 12, G 10, DW 16, SFD 4, ENC_OFD 2, CE_OFD 16, P = Z = 128, W_CH 6. No logic of its own; reset only in the sub-modules.'))
+    p.group(140, 80, 1500, 560, 'fer_top', align='left')
+    ax = p.box(200, 220, 140, 120, 'u_axil<br><b>axil_slave</b><br>ADDR_W 12, DATA_W 32<br>(page 12)', 'bus')
+    cs = p.box(600, 140, 240, 320, 'u_csr<br><b>fer_csr</b><br>register map, run control<br>(start / stop / done_sticky),<br>busy write rules, ERR,<br>'
+               'LUT window, TAB window,<br>counter read-back with<br>LO / HI shadow pairs<br>(page 25)', 'bus')
+    lp = p.box(1240, 140, 280, 320, 'u_loop<br><b>fer_loop</b><br>frames -&gt; IP3 -&gt; IP5 -&gt; IP2 -&gt; IP1<br>-&gt; compare -&gt; counters<br>(pages 24, 26 .. 28)', 'dp')
+    p.port(ax, 's_axi_* (AXI4-Lite)<br>addr [12], data [32]', 'l', 0.5, 'data', length=140)
+    p.edge(ax, cs, 'reg_we, reg_wa [12], reg_wd [32]<br>reg_re, reg_ra [12], reg_rd [32]', 'ctrl', s='r', t='l', sf=0.5, tf=0.4375, both=True)
+    def row(f):
+        return 140 + f * 320
+    p.edge(cs, lp, 'start, stop', 'ctrl', s='r', t='l', sf=0.08, tf=0.08)
+    p.edge(cs, lp, 'cfg: seed [64], f0 [64], nfr [32], max_fe [32],<br>zero, iter_max [6], et [2], npt [6], ob [2], sof [24]', 'ctrl',
+           s='r', t='l', sf=0.22, tf=0.22)
+    p.edge(cs, lp, 'lut [64*W_CH = 384]', 'data', s='r', t='l', sf=0.38, tf=0.38)
+    p.edge(cs, lp, 'tw_en, tw_s [3], tw_j [6], tw_d [32]', 'ctrl', s='r', t='l', sf=0.52, tf=0.52)
+    p.edge(lp, cs, 'busy, done', 'status', s='l', t='r', sf=0.68, tf=0.68)
+    p.edge(lp, cs, 'c_fr, c_fe, c_fei, c_ud, c_ok [32], c_rg [32], c_itm [6],<br>c_be [48], c_it [40], cyc [48]', 'status',
+           s='l', t='r', sf=0.84, tf=0.84)
+    p.port(cs, 'irq_o = done_sticky', 'b', 0.5, 'status', out=True, length=80)
+    p.port(lp, 'fr_* (fr_valid .. fr_cnt): not connected', 'b', 0.5, 'status', out=True, length=80)
+    p.note(200, 660, 1300, 70,
+           'The wiring is the whole module: the names on the arrows are the wires of fer_top (start, stop, busy, done, seed, f0, nfr, max_fe, zero, '
+           'iter_max, et, npt, ob, sof, lut, tw_*, c_*). The frame result port fr_* of fer_loop is left open; testbenches read it through the '
+           'hierarchy (u_loop). irq_o = done_sticky (level), cleared by a CTRL write while not busy.')
+    p.legend(LEG_X, 90)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# 24 fer_loop
+# ---------------------------------------------------------------------------
+def fer_loop_page():
+    p = Page('24 fer_loop', 'fer_loop: PL Monte Carlo FER loop (instances, wiring, loop control)',
+             src2(['rtl/l3/fer_loop.sv', 'docs/spec/fer_arch.md 2, 2.4, 3, 4'],
+                  'Default G 10, DW 16, SFD 4, ENC_OFD 2, CE_OFD 16, P = Z = 128, LPB 16, W_CH 6. Every stream between modules is valid / ready '
+                  '(only the payload is labelled).'))
+    p.group(140, 90, 1520, 710, 'fer_loop', align='left')
+    X = [200 + 240 * i for i in range(6)]
+    dg = p.box(X[0], 200, 140, 100, 'u_dg<br><b>dp_gen</b> (data)<br>K 8192, DW 16<br>(page 26)', 'dp')
+    en = p.box(X[1], 200, 140, 100, 'u_enc<br><b>ldpc_enc_core</b><br>OFD 2', 'dp')
+    ce = p.box(X[2], 200, 140, 100, 'u_ce<br><b>chan_emu_core</b><br>G 10, OFD 16<br>(page 19)', 'dp')
+    lg = p.box(X[3], 200, 140, 100, 'u_lg<br><b>llr_gen</b><br>fmt_i = 2, LPB 16', 'dp')
+    ld = p.box(X[4], 200, 140, 100, 'u_ld<br><b>llr_load</b><br>P 128, LPB 16', 'dp')
+    dc = p.box(X[5], 200, 140, 100, 'u_dec<br><b>ldpc_dec_core</b><br>run_i = busy_q', 'dp')
+    sf = p.box(X[1], 420, 140, 80, 'u_sf<br><b>sync_fifo</b><br>W 128, DEPTH SFD 4', 'mem')
+    rg = p.box(X[3], 420, 140, 90, 'u_rg<br><b>dp_gen</b> (ref)<br>abort_i = fin_end', 'dp')
+    cm = p.box(X[4], 420, 140, 90, 'u_cmp<br><b>fer_cmp</b><br>K 8192<br>(page 28)', 'dp')
+    op = p.box(X[5], 420, 140, 90, 'u_op<br><b>out_pack</b><br>out_en = stat_en =<br>out_info = 1', 'dp')
+    ct = p.box(400, 630, 600, 90, 'loop control (reset)<br>busy_q, done_q, stop_q, nem_q [32] (frames to IP5), ncp_q [32] (frame results),<br>'
+               'nrg_q [32] (llr_load range_ev_o), cyc_q [48]<br>start = start_i &amp;&amp; !busy_q; fin_end = busy_q &amp;&amp; dg_fin &amp;&amp; ncp_q = nem_q &amp;&amp; !fr_v', 'ctrl')
+    # forward path
+    p.edge(dg, en, 'm_data [64]', 'data')
+    p.edge(en, ce, 'e_data [64]', 'data')
+    p.edge(ce, lg, 'c_data [64]', 'data')
+    p.edge(lg, ld, 'lg_data<br>[LPB*8 = 128]', 'data')
+    p.edge(ld, dc, 'llr_wdata [768],<br>llr_waddr, llr_we', 'data', sf=0.15, tf=0.15, ldy=26)
+    p.edge(ld, dc, 'll_rdy', 'ctrl', sf=0.5, tf=0.5)
+    p.edge(dc, ld, 'llr_rel', 'ctrl', s='l', t='r', sf=0.85, tf=0.85)
+    # state path
+    p.edge(dg, sf, 's_data [128]', 'data', s='b', t='l', sf=0.8, lpos=-0.2)
+    p.edge(sf, ce, 'sf_data [128]', 'data', s='r', t='b', pts=[(X[2] + 70, 460)], lpos=-0.6)
+    # decoder output
+    p.edge(dc, op, 'hd_rdata [P = 128], un_sh', 'data', s='b', t='t', sf=0.12, tf=0.12, ldy=-82, lpos=0.6)
+    p.edge(op, dc, 'hd_re, hd_raddr [HAW],<br>hd_free, un_a', 'ctrl', s='t', t='b', sf=0.5, tf=0.5, ldy=70, lpos=0.3)
+    p.edge(dc, op, 'cw_done, st_iters, st_ok,<br>st_nunsat, st_hchg, st_half', 'status', s='b', t='t', sf=0.88, tf=0.88, ldy=62)
+    p.edge(op, cm, 'wd_data [64]', 'data', sf=0.3, tf=0.3, s='l', t='r')
+    p.edge(cm, op, 'wr_done, wd_ready', 'ctrl', s='r', t='l', sf=0.75, tf=0.75)
+    p.edge(rg, cm, 'r_data [64]', 'data')
+    # control
+    p.edge(ct, dg, 'start, stop_i = stop_q || hit', 'ctrl', s='l', t='b', sf=0.33, tf=0.15, pts=[(221, 660)], lpos=0.5)
+    p.edge(dg, ct, 'dg_fin, s_hs', 'status', s='b', t='l', sf=0.5, tf=0.8, pts=[(270, 700)], lpos=0.0)
+    p.edge(ct, rg, 'start, abort_i = fin_end', 'ctrl', s='t', t='b', sf=0.94, tf=0.5, lpos=-0.5)
+    p.edge(cm, ct, 'fr_v, hit', 'status', s='b', t='r', sf=0.3, tf=0.5, lpos=-0.4)
+    # ports
+    p.port(dg, 'cfg_seed_i [64], cfg_f0_i [64],<br>cfg_nfr_i [32], cfg_zero_i', 't', 0.5, 'ctrl', length=110)
+    p.port(rg, 'cfg_seed_i, cfg_f0_i,<br>cfg_nfr_i, cfg_zero_i', 'l', 0.8, 'ctrl', length=150)
+    p.port(ce, 'cfg_npt_i [6], cfg_ob_i [2], cfg_sof_i [24],<br>tw_* (tw_en_i &amp;&amp; !busy_q)', 't', 0.5, 'ctrl', length=110)
+    p.port(lg, 'lut_i [64*W_CH = 384]', 't', 0.5, 'data', length=110)
+    p.port(dc, 'cfg_iter_max_i [6],<br>cfg_et_i [2]', 't', 0.5, 'ctrl', length=110)
+    p.port(cm, 'cnt_* (frames .. itmax_ok), fr_*', 'b', 0.8, 'status', out=True, length=170)
+    p.port(ct, 'start_i, stop_i', 'b', 0.25, 'ctrl', length=60)
+    p.port(ct, 'busy_o, done_o, cyc_o [48],<br>cnt_range_o [32]', 'b', 0.75, 'status', out=True, length=60)
+    p.note(200, 820, 1400, 70,
+           'Frame f = (seed, stream f0 + f). u_dg sends the state after the message to u_sf BEFORE the message beats (deadlock otherwise, '
+           'fer_arch.md 2.2); u_ce takes it when it starts the frame. u_rg regenerates the same messages for u_cmp (no codeword is stored). '
+           'u_op commands are accepted at once (cmd_ready_i = 1). end: busy_q = 0 and done_o 1 cycle after the last frame result. '
+           'u_ld range_ev_o is counted in nrg_q; u_ce idle_o is only checked in simulation (FL_END).')
+    p.legend(1780, 90)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# 25 fer_csr
+# ---------------------------------------------------------------------------
+def fer_csr_page():
+    p = Page('25 fer_csr', 'fer_csr: register file and run control of the FER loop (internal)',
+             src2(['rtl/l3/fer_csr.sv', 'docs/spec/fer_arch.md 10.1, 10.2'],
+                  'ADDR_W 12, FCLK_MHZ 100, G 10, W_CH 6. Strobes from axil_slave; one write and one read per cycle, a read in the write cycle '
+                  'returns the state before the write. Run control states: docs/diagrams/fer_csr_run.md.'))
+    p.group(140, 80, 1500, 680, 'fer_csr', align='left')
+    dec = p.box(200, 150, 230, 110, 'address decode<br>wr_hit / rd_hit: addr[31:8] = 0<br>lut_wr / lut_rd: addr[31:8] = 1<br>'
+                'tab_wr: addr[31:11] = 1<br>&amp;&amp; addr[7:2] != 63; wr_w / rd_w = addr[7:2]', 'bus')
+    cfg = p.box(540, 150, 280, 130, 'configuration registers<br>(written only while !busy_i)<br>seed, f0 [32 + 32 each], nfr, mfe [32],<br>'
+                'itmax_r [32] (reset 20), flags_r [3] (reset 1),<br>npt_r [6], ob_r [2], sof_r [24]', 'bus')
+    lut = p.box(920, 150, 240, 110, 'lut_q [64] x [W_CH = 6]<br>write: int8 saturated to W_CH<br>(while !busy_i), out of range:<br>LLR_RANGE; read sign-extended', 'mem')
+    tw = p.box(1240, 150, 250, 110, 'channel table write port<br>tw_en_o = tab_wr &amp;&amp; !busy_i<br>tw_s_o = addr[10:8], tw_j_o = addr[7:2]<br>'
+               'tw_d_o = wr_data_i [32]', 'dp')
+    rc = p.box(200, 360, 320, 150, 'run control (comb.)<br>ctrl_wr = wr_hit &amp;&amp; wr_w = CTRL<br>start_req = ctrl_wr &amp;&amp; wr_data_i[0]<br>'
+               'cfg_ok = itmax_r in 1..63 &amp;&amp; et != 3<br>start_o = start_req &amp;&amp; !busy_i &amp;&amp; cfg_ok<br>stop_o = ctrl_wr &amp;&amp; wr_data_i[1] &amp;&amp; busy_i', 'ctrl')
+    st = p.box(620, 360, 260, 110, 'state (reset)<br>done_q (done_sticky): set by done_i,<br>cleared by ctrl_wr &amp;&amp; !busy_i (wins)<br>'
+               'runs_q [32] += done_i', 'ctrl')
+    er = p.box(940, 360, 260, 130, 'err_q [6] (W1C, set wins)<br>START_BUSY, BAD_CFG, CFG_BUSY,<br>TAB_BUSY, LUT_BUSY, LLR_RANGE<br>'
+               'set by writes while busy_i, bad start,<br>out-of-range LUT write', 'ctrl')
+    sh = p.box(1260, 360, 220, 100, 'shadows<br>beh_q [16], ith_q [8], cyh_q [16]<br>latched by the X_LO read', 'dp')
+    rm = p.box(540, 590, 700, 100, 'read mux (comb., state before the write of the same cycle)<br>constants ID 0x4645_0001, CONFIG, CODE_ID, CODE_HASH; '
+               'STATUS = {err_any, done_q, busy_i || done_i};<br>configuration registers, counters, shadows; LUT window read; else 0', 'bus')
+    p.port(dec, 'wr_en_i, wr_addr_i [12],<br>wr_data_i [32]', 'l', 0.5, 'ctrl', length=130)
+    p.port(rm, 'rd_en_i, rd_addr_i [12]', 'l', 0.3, 'ctrl', length=300)
+    p.port(rm, 'rd_data_o [32]', 'l', 0.75, 'data', out=True, length=300)
+    p.port(rc, 'busy_i', 'l', 0.8, 'status', length=130)
+    p.port(rc, 'start_o, stop_o', 'b', 0.15, 'ctrl', out=True, length=50)
+    p.port(st, 'done_i', 'r', 0.5, 'status', length=60)
+    p.port(st, 'done_sticky_o', 'b', 0.12, 'status', out=True, length=50)
+    p.port(cfg, 'cfg_seed_o [64], cfg_f0_o [64], cfg_nfr_o, cfg_max_fe_o [32],<br>cfg_zero_o, cfg_iter_max_o [6], cfg_et_o [2], cfg_npt_o [6],<br>cfg_ob_o [2], cfg_sof_o [24]',
+           't', 0.5, 'ctrl', out=True, length=70)
+    p.port(lut, 'lut_o [64*W_CH = 384]', 't', 0.5, 'data', out=True, length=70)
+    p.port(tw, 'tw_en_o, tw_s_o [3], tw_j_o [6], tw_d_o [32]', 't', 0.5, 'ctrl', out=True, length=70)
+    p.port(sh, 'cnt_be_i [48], cnt_iters_i [40],<br>cyc_i [48]', 'r', 0.5, 'status', length=170)
+    p.port(rm, 'cnt_frames_i .. cnt_range_i [32] (counters of fer_loop)', 'b', 0.5, 'status', length=40)
+    p.edge(dec, cfg, 'cfg_wr, wr_w, wr_data', 'ctrl')
+    p.edge(dec, lut, 'lut_wr, wr_w, wr_data', 'ctrl', s='b', t='b', sf=0.8, tf=0.5, pts=[(384, 300), (1040, 300)], lpos=0.3)
+    p.edge(dec, tw, 'tab_wr, wr_a32', 'ctrl', s='b', t='b', sf=0.6, tf=0.5, pts=[(338, 315), (1365, 315)], lpos=0.7)
+    p.edge(dec, rc, 'ctrl_wr, wr_data_i[1:0]', 'ctrl', s='b', t='t', sf=0.12, tf=0.09)
+    p.edge(cfg, rc, 'itmax_r, flags_r<br>(cfg_ok)', 'status', s='b', t='t', sf=0.05, tf=0.95, pts=[(554, 335), (504, 335)], lpos=0.5)
+    p.edge(rc, st, 'ctrl_wr<br>&amp;&amp; !busy_i', 'ctrl')
+    p.edge(rc, er, 'START_BUSY, BAD_CFG', 'ctrl', s='b', t='b', sf=0.8, tf=0.25, pts=[(456, 540), (1005, 540)], lpos=0.85)
+    p.edge(st, rm, 'done_q, runs_q', 'status', s='b', t='t', sf=0.5, tf=0.3)
+    p.edge(er, rm, 'err_q', 'status', s='b', t='t', sf=0.8, tf=0.87)
+    p.edge(sh, rm, 'shadows', 'status', s='b', t='r', sf=0.5, tf=0.5, pts=[(1370, 640)], lpos=0.3)
+    p.note(200, 780, 1340, 50,
+           'While busy_i: configuration, LUT and TAB writes are ignored and set CFG_BUSY / LUT_BUSY / TAB_BUSY (fer_arch.md 10.2); '
+           'a start while busy sets START_BUSY; an idle stop is ignored (no error). Simulation check FC_DONE (done_i while busy_i).')
+    p.legend(LEG_X, 90)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# 26 dp_gen
+# ---------------------------------------------------------------------------
+def dp_gen_page():
+    p = Page('26 dp_gen', 'dp_gen: FER loop data PRNG, frame state and message stream (internal)',
+             src2(['rtl/l1/dp_gen.sv', 'docs/spec/fer_arch.md 2.2'],
+                  'K 8192 -&gt; KB = K / 64 = 128 beats per message, BCW = 7; DW 16 -&gt; sm_seed LATENCY 21. Three stages: seed -&gt; A (state) -&gt; B (message).'))
+    p.group(140, 80, 1500, 480, 'dp_gen', align='left')
+    cf = p.box(200, 150, 300, 100, 'run config (enable at start_i)<br>seed_q [64], sm_q [64] (stream: f0_i, +1 per seed),<br>nfr_q [32], zero_q', 'dp')
+    sc = p.box(200, 340, 300, 140, 'seed stage control (reset)<br>run_q, sr_q, fc_q [32] (frames started)<br>more = run_q &amp;&amp; !stop_i &amp;&amp; fc_q != nfr_q<br>'
+               'sd_go = more &amp;&amp; !sd_busy &amp;&amp; !sd_done<br>&amp;&amp; (!sr_q || take) &amp;&amp; !start_i &amp;&amp; !abort_i', 'ctrl')
+    us = p.box(580, 150, 200, 100, 'u_seed <b>sm_seed</b><br>DW 16, LATENCY 21<br>st_o [128]<br>(page 27)', 'dp')
+    af = p.box(880, 150, 230, 110, 'stage A: as_q (reset), ac_q [7]<br>A_IDLE -(take)-&gt; A_SKIP (KB cycles,<br>none if zero) -&gt; A_ST (s_valid_o)<br>-&gt; A_RDY -(hand)-&gt; A_IDLE', 'ctrl')
+    ad = p.box(880, 340, 230, 110, 'xa_q [128], sa_q [128]<br>take: xa_q, sa_q &lt;- st_o<br>A_SKIP: xa_q &lt;- step(step(xa_q))', 'dp')
+    bf = p.box(1230, 150, 230, 110, 'stage B: bm_q, bc_q [7] (reset)<br>hand = A_RDY &amp;&amp; !bm_q: bm_q &lt;- 1<br>KB beats (m_hs), then idle', 'ctrl')
+    bd = p.box(1230, 340, 230, 130, 'xb_q [128]<br>hand: xb_q &lt;- sa_q<br>m_data_o = zero_q ? 0 :<br>{scr(xb1[63:32]), scr(xb_q[63:32])}<br>xb1 = step(xb_q); m_hs: xb_q &lt;- step(xb1)', 'dp')
+    p.port(cf, 'start_i, seed_i [64],<br>f0_i [64], nfr_i [32],<br>zero_i', 'l', 0.5, 'data', length=150)
+    p.port(sc, 'stop_i, abort_i', 'l', 0.5, 'ctrl', length=150)
+    p.port(sc, 'fin_o, busy_o = !fin_o', 'b', 0.5, 'status', out=True, length=60)
+    p.port(af, 's_ready_i', 't', 0.25, 'ctrl', length=60)
+    p.port(af, 's_valid_o', 't', 0.75, 'ctrl', out=True, length=60)
+    p.port(ad, 's_data_o [128] = xa_q', 'b', 0.5, 'data', out=True, length=60)
+    p.port(bf, 'm_ready_i', 't', 0.25, 'ctrl', length=60)
+    p.port(bf, 'm_valid_o', 't', 0.75, 'ctrl', out=True, length=60)
+    p.port(bd, 'm_data_o [64]', 'b', 0.5, 'data', out=True, length=60)
+    p.edge(cf, us, 'seed_q, sm_q [64]', 'data')
+    p.edge(sc, cf, 'sd_go: sm_q += 1', 'ctrl', s='t', t='b')
+    p.edge(sc, us, 'sd_go', 'ctrl', s='r', t='b', sf=0.8, tf=0.7, pts=[(720, 452)], lpos=0.5)
+    p.edge(us, sc, 'sd_busy, sd_done', 'status', s='b', t='r', sf=0.3, tf=0.3, pts=[(640, 382)], lpos=0.0)
+    p.edge(us, ad, 'st_o [128]', 'data', s='r', t='l', pts=[(830, 200), (830, 395)], lpos=0.5)
+    p.edge(af, ad, 'take, A_SKIP', 'ctrl', s='b', t='t')
+    p.edge(ad, bd, 'sa_q [128]', 'data')
+    p.edge(af, bf, 'A_RDY, hand', 'ctrl', both=True)
+    p.edge(bf, bd, 'hand, m_hs', 'ctrl', s='b', t='t')
+    p.note(200, 580, 1260, 110,
+           'Frame f: seed (sm_seed, stream f0 + f) -&gt; A: skip pass of KB cycles advances xa_q past the message words (2 steps per cycle) and '
+           'sends the state of the first channel cell on s_*; sa_q keeps the seeded state for B -&gt; B: KB beats, beat b = {word 2b+1, word 2b}, '
+           'word = rotl(s[1] * 5, 7) * 9. The state leaves before the first beat of the frame (A runs at most one frame ahead of B). '
+           'Frame spacing max(LATENCY_seed + 1, KB + 3) = 131 for m128 [calc = measured, fer_arch.md 2.2, 7]. start_i / abort_i drop everything in progress.')
+    p.legend(LEG_X, 90)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# 27 sm_seed
+# ---------------------------------------------------------------------------
+def sm_seed_page():
+    p = Page('27 sm_seed', 'sm_seed: digit-serial rng_seed (splitmix64 seeding of xoshiro128**), internal',
+             src2(['rtl/l0/sm_seed.sv', 'docs/spec/fer_arch.md 2.1'],
+                  'DW 16: ND = 64 / DW = 4 cycles per 64-bit multiply, five multiplies (phases ph 0 .. 4), LATENCY = 5 ND + 1 = 21. All products mod 2^64.'))
+    p.group(140, 80, 1500, 600, 'sm_seed', align='left')
+    ct = p.box(200, 140, 330, 100, 'control (reset)<br>run_q, done_q, ph_q [3], k_q [KW = 2]<br>last = (k_q = ND - 1)', 'ctrl')
+    op = p.box(200, 330, 190, 70, 'op_q [64]<br>multiplicand, &gt;&gt; DW per digit', 'dp')
+    cs = p.box(200, 440, 190, 70, 'cs_q [64]<br>constant C0 / C1 / C2,<br>&lt;&lt; DW per digit', 'dp')
+    ml = p.box(480, 380, 210, 90, 'acc_n = acc_q +<br>op_q[DW-1:0] * cs_q<br>(DW 16 x 64 bit)', 'dp')
+    ac = p.box(770, 380, 140, 90, 'acc_q [64]<br>(cleared at last digit)', 'dp')
+    ph = p.box(990, 300, 430, 210, 'at the last digit (by ph_q):<br>ph0: x1 = (x_q ^ acc_n) + GOLD; op &lt;- x1 ^ x1&gt;&gt;30; cs &lt;- C1<br>'
+               'ph1: op &lt;- acc_n ^ acc_n&gt;&gt;27; cs &lt;- C2<br>ph2: a_n = acc_n ^ acc_n&gt;&gt;31 (a_q); x2 = x_q + GOLD;<br>op &lt;- x2 ^ x2&gt;&gt;30; cs &lt;- C1<br>'
+               'ph3: as ph1<br>ph4: st_q &lt;- {a_n, a_q}; done_q', 'dp')
+    rg = p.box(990, 570, 430, 70, 'x_q [64] (seed, then x1 / x2), a_q [64], st_q [128]<br>(st_q holds from done_o to the next start_i)', 'dp')
+    p.port(ct, 'start_i, abort_i', 'l', 0.5, 'ctrl', length=150)
+    p.port(op, 'stream_i [64] (loaded at start_i)', 'l', 0.5, 'data', length=150)
+    p.port(rg, 'seed_i [64] (-&gt; x_q at start_i)', 'l', 0.3, 'data', length=850)
+    p.port(ct, 'busy_o, done_o', 'r', 0.5, 'status', out=True, length=100)
+    p.port(rg, 'st_o [128]', 'r', 0.5, 'data', out=True, length=100)
+    p.edge(op, ml, 'op_q[DW-1:0]', 'data', s='r', t='l', sf=0.5, tf=0.25)
+    p.edge(cs, ml, 'cs_q', 'data', s='r', t='l', sf=0.5, tf=0.8)
+    p.edge(ml, ac, 'acc_n', 'data')
+    p.edge(ac, ml, 'acc_q', 'data', s='t', t='t', sf=0.5, tf=0.8, pts=[(840, 350), (649, 350)], lpos=0.0)
+    p.edge(ml, ph, 'acc_n', 'data', s='b', t='b', sf=0.5, tf=0.1, pts=[(585, 530), (1033, 530)], lpos=-0.2)
+    p.edge(ct, ph, 'ph_q, last', 'ctrl', s='r', t='t', sf=0.3, tf=0.5, pts=[(1205, 170)])
+    p.edge(ph, rg, 'x_q, a_q, st_q', 'data', s='b', t='t', sf=0.5, tf=0.5)
+    p.note(200, 700, 1240, 70,
+           'Constants (from the RTL): C0 = 64\'hD1B54A32D192ED03 (stream multiplier), C1 = 64\'hBF58476D1CE4E5B9, C2 = 64\'h94D049BB133111EB, '
+           'GOLD = 64\'h9E3779B97F4A7C15. State {s[3], s[2], s[1], s[0]} = {b[63:32], b[31:0], a[63:32], a[31:0]}. The all-zero-state branch of rng_seed is '
+           'not implemented (unreachable, fer_arch.md 2.1). Results of ph0 / ph2 also reload op_q and cs_q for the next multiply (text in the right box).')
+    p.legend(LEG_X, 90)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# 28 fer_cmp
+# ---------------------------------------------------------------------------
+def fer_cmp_page():
+    p = Page('28 fer_cmp', 'fer_cmp: information-bit compare, frame result and counters (internal)',
+             src2(['rtl/l1/fer_cmp.sv', 'docs/spec/fer_arch.md 2.3, 3'],
+                  'K 8192 -&gt; KB = 128 information beats per frame, BCW = 8, NEW = 14. h stream per frame: KB information beats, then one status beat.'))
+    p.group(140, 80, 1500, 640, 'fer_cmp', align='left')
+    ct = p.box(200, 140, 340, 110, 'beat position (reset)<br>bc_q [8]: 0 .. KB-1 information, KB status<br>info = bc_q &lt; KB<br>'
+               'h_ready_o = info ? r_valid_i : 1<br>r_ready_o = info &amp;&amp; h_valid_i', 'ctrl')
+    wd = p.box(640, 170, 230, 70, 'wr_done: wd_q =<br>(hs_i &amp;&amp; bc_q = KB-1) || hs_s', 'ctrl')
+    xr = p.box(200, 330, 170, 70, 'h_data_i ^ r_data_i [64]<br>(join: hs_i)', 'dp')
+    pc = p.box(480, 330, 160, 70, 'u_pc <b>popcnt</b><br>N 64, PIPE 1<br>cnt_o [7]', 'dp')
+    ne = p.box(720, 330, 190, 80, 'nei_q [NEW = 14]<br>nei_f = nei_q + pc_c<br>(cleared by the status beat)', 'dp')
+    rc = p.box(960, 310, 260, 130, 'frame record (enable hs_s)<br>fidx_q [32], fnei_q [14], fok_q = h[6],<br>fit_q [6] = h[5:0], fns_q [11] = h[26:16]<br>'
+               'ffe_q = (h[26:16] != 0) || (nei_f != 0)<br>fcnt_q = !frz_q', 'dp')
+    cn = p.box(960, 520, 330, 130, 'counters (reset, clr_i), cycle after fr_valid_o if fcnt_q<br>c_fr, c_fe, c_fei, c_ud, c_ok [32],<br>c_be [48], c_it [40], itm_q [6]<br>'
+               'fe += ffe_q; fei += (fnei_q != 0); ud += ok &amp;&amp; ffe_q', 'ctrl')
+    fz = p.box(1380, 520, 230, 130, 'stop rule (reset)<br>frz_q: fr_n = nfr_q ||<br>(mfe_q != 0 &amp;&amp; fe_n &gt;= mfe_q)<br>hit_q: mfe_q != 0 &amp;&amp; fe_n &gt;= mfe_q<br>nfr_q, mfe_q: clr_i', 'ctrl')
+    p.port(ct, 'h_valid_i, r_valid_i', 'l', 0.3, 'ctrl', length=130)
+    p.port(ct, 'h_ready_o, r_ready_o', 'l', 0.75, 'ctrl', out=True, length=130)
+    p.port(xr, 'h_data_i [64]', 'l', 0.3, 'data', length=130)
+    p.port(xr, 'r_data_i [64]', 'l', 0.75, 'data', length=130)
+    p.port(wd, 'wr_done_o', 'r', 0.5, 'ctrl', out=True, length=100)
+    p.port(rc, 'fr_valid_o, fr_idx_o [32], fr_nei_o [14], fr_ok_o,<br>fr_iters_o [6], fr_nunsat_o [11], fr_fe_o, fr_cnt_o', 'r', 0.3, 'status', out=True, length=380)
+    p.port(cn, 'cnt_frames_o .. cnt_itmax_ok_o', 'b', 0.5, 'status', out=True, length=50)
+    p.port(fz, 'hit_o, frz_o', 'b', 0.5, 'status', out=True, length=50)
+    p.port(fz, 'clr_i, nfr_i [32], max_fe_i [32]', 't', 0.5, 'ctrl', length=100)
+    p.edge(ct, xr, 'hs_i', 'ctrl', s='b', t='t', sf=0.25, tf=0.5)
+    p.edge(ct, wd, 'hs_i, hs_s', 'ctrl')
+    p.edge(xr, pc, 'x_i [64],<br>valid_i', 'data')
+    p.edge(pc, ne, 'cnt_o [7],<br>valid_o', 'data')
+    p.edge(ne, rc, 'nei_f [14]', 'data')
+    p.edge(ct, rc, 'hs_s (status beat)', 'ctrl', s='r', t='t', sf=0.05, tf=0.5, pts=[(1090, 146)], lpos=0.3)
+    p.edge(rc, cn, 'fv_q, ffe_q, fok_q, fit_q, fnei_q', 'data', s='b', t='t', sf=0.5, tf=0.5, lpos=0.0)
+    p.edge(cn, fz, 'fr_n, fe_n', 'ctrl', s='r', t='l')
+    p.note(200, 560, 700, 120,
+           'Information beats are taken from h and r together (join); XOR -&gt; popcount -&gt; nei. The status beat is taken from h alone: '
+           'the frame result {nei, ok, iters, nunsat} forms in that cycle and is on fr_* in the next (fr_valid_o 1 cycle). '
+           'fe_f = (nunsat != 0) || (nei != 0) is the codeword-error rule of fer_arch.md 3. After frz_q the frames pass with fr_cnt_o = 0 and the '
+           'counters stay.')
+    p.legend(LEG_X, 90)
+    return p
+
+
 PAGES = [system, dec_top, dec_csr, dec_core, dec_ctrl, cnu, vnu, etu, lgen, lload, opack, axil, engines, enc_top,
-         enc_csr, enc_core, enc_acc, leaves]
+         enc_csr, enc_core, enc_acc, leaves,
+         ce_core, xo_page, ce_lane_page, ce_tmem_page,
+         fer_top_page, fer_loop_page, fer_csr_page, dp_gen_page, sm_seed_page, fer_cmp_page]
+
 
 if __name__ == '__main__':
     write(sys.argv[1], [f() for f in PAGES])

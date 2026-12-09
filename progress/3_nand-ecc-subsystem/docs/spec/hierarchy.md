@@ -251,4 +251,18 @@ L3  fer_loop        인스턴스, 배선, loop 제어(busy, 발행/완료 수, �
 | `fer_cmp` | L1 | `K` | `clr_i`(nfr, max_fe 표본), `h_*`(out_pack beat), `r_*`(기준 beat) → `wr_done_o`, `fr_*`(frame 결과), `cnt_*`, `hit_o`, `frz_o` | 상태 beat handshake → `fr_valid_o` 1 cycle, 계수기 그다음 cycle | TB 참조 모델(`fer.c` 계수 규칙) |
 | `fer_loop` | L3 | `G`, `DW`, `SFD`(≥ 2), `ENC_OFD`, `CE_OFD`, `P`, `SH_PIPE`, `QD`, `ET_LAT` | `cfg_*`(seed, f0, nfr, max_fe, zero, iter_max, et, npt, ob, sof), `lut_i`, `tw_*`, `start_i`, `stop_i` → `busy_o`, `done_o`, `cnt_*`, `cyc_o`, `fr_*` | frame 간격 = 단계 최대(`fer_arch.md` 5) | `gd_frame` + `gd_decode`(`fer.c` frame 루프) |
 - 검증: `tb/sm_seed`, `tb/dp_gen`, `tb/fer_cmp`, `tb/fer_loop`, cfg `sim/tests/sm_seed.cfg`, `dp_gen_{t8,m128}.cfg`, `fer_cmp_{t8,m128}.cfg`, `fer_loop_{t8,s32,m128}.cfg`. 결과는 `fer_arch.md` 7절.
-- 남은 것: AXI-Lite CSR(`fer_csr` + `axil_slave`, 표/LUT 창, 계수기 읽기) → `fer_top`. `fer_arch.md` 9절.
+- AXI-Lite top(N4-14, 원본 `fer_arch.md` 10절):
+```
+L3  fer_top         axil_slave + fer_csr + fer_loop 인스턴스와 배선만, irq_o = done_sticky                    RTL
+      L1  axil_slave      AXI4-Lite 5채널 -> 레지스터 strobe (복사, 수정 없음)
+      L3  fer_csr         레지스터 맵, start/stop/done_sticky, busy 중 쓰기 무시 + ERR, LUT 창(포화), TAB 창(쓰기 전용),
+                          계수기 읽기(LO 읽기가 HI를 shadow로 잡는 쌍)                                               RTL
+      L3  fer_loop        (N4-13, 수정 없음)
+```
+
+| 모듈 | 계층 | parameter | 포트 요약 | latency | golden |
+|---|---|---|---|---|---|
+| `fer_csr` | L3 | `ADDR_W`(12, 12..32), `FCLK_MHZ`, `G`(CONFIG 표시), `W_CH` | `axil_slave` strobe(`wr_en/addr/data`, `rd_en/addr`, `rd_data_o`) → `start_o`(CTRL 쓰기 cycle, 조합), `stop_o`(busy 중), `done_sticky_o`; `busy_i`, `done_i`; `cfg_*`(seed, f0, nfr, max_fe, zero, iter_max, et, npt, ob, sof), `lut_o[64·W_CH]`, `tw_en/s/j/d_o`; 계수기 입력 `cnt_*_i`, `cyc_i` | 레지스터 동작은 strobe cycle, `start_o` → `fer_loop` busy s + 1 | TB 레지스터 모델(`fer_arch.md` 10.1, 10.2) |
+| `fer_top` | L3 | `FCLK_MHZ`, `ADDR_W`, `G`, `DW`, `SFD`, `ENC_OFD`, `CE_OFD`, `P`, `SH_PIPE`, `QD`, `ET_LAT` | `clk`, `rst_n`, `s_axi_*`(AXI4-Lite), `irq_o` | AXI 쓰기 handshake c → strobe c + 1(`axil_slave`) | `fer.c` frame 루프(DPI) + 레지스터 규칙 |
+- 검증: `tb/fer_csr`, `tb/fer_top`, cfg `sim/tests/fer_csr.cfg`, `fer_top_{t8,s32,m128}.cfg`. 결과는 `fer_arch.md` 10.6.
+- 남은 것: `fer_arch.md` 9절(`hist`, `cls_err`, `okh/udh`, raw BER 계수, 보드 C replay).

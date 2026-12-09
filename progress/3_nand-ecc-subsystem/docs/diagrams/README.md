@@ -1,6 +1,6 @@
 # docs/diagrams
 
-이 디렉토리의 그림 목록과 재생성 방법. Mermaid 문서(`c_model.md`, `system_plan.md`, `ip1_plan.md`, `ip1_core.md`, `ip1_top.md`)는 각 파일 머리에 출처와 시점이 있다.
+이 디렉토리의 그림 목록과 재생성 방법. Mermaid 문서(`c_model.md`, `system_plan.md`, `ip1_plan.md`, `ip1_core.md`, `ip1_top.md`, `fer_csr_run.md`)는 각 파일 머리에 출처와 시점이 있다.
 
 ## draw.io: architecture와 pipeline (2026-12-08, commit `e76caf3`)
 
@@ -8,7 +8,7 @@
 
 | 파일 | 내용 |
 |---|---|
-| `architecture.drawio` | 페이지 1 = 시스템(IP1, IP2, IP3, PS와 DDR은 계획), 2..11 = IP1 top과 하위 모듈(IP2 `llr_gen` 포함), 12..13 = 공용 버스 모듈, 14..17 = IP3 top과 하위 모듈, 18 = L0 leaf |
+| `architecture.drawio` | 페이지 1 = 시스템(IP1, IP2, IP3, PS와 DDR은 계획), 2..11 = IP1 top과 하위 모듈(IP2 `llr_gen` 포함), 12..13 = 공용 버스 모듈, 14..17 = IP3 top과 하위 모듈, 18 = L0 leaf, 19..22 = IP5 채널 에뮬레이터, 23..28 = FER loop top과 하위 모듈 |
 | `pipeline.drawio` | 블록 단위(encode -> channel -> LLR 생성 -> decode), 기능 단위(호출 하나, codeword 하나), cycle 단위(core pipeline, layer/iteration 스케줄, 입출력과 encoder) |
 | `svg/architecture_p<N>.svg`, `svg/pipeline_p<N>.svg` | 페이지별 SVG |
 | `gen/arch.py`, `gen/pipe.py` | 생성 스크립트(spec). 라이브러리는 저장소의 `.claude/skills/hw-arch-drawio/scripts/`를 상대 경로로 import. `gen/pipe.py`는 `docs/spec/ip1sched.txt`를 읽는다 |
@@ -37,8 +37,18 @@
 | 16 ldpc_enc_core | 열 조립(g_wide), 열 레지스터, 상태 S_IN/S_WAIT/S_PAR, u_acc, parity beat 선택, u_of | `rtl/l2/ldpc_enc_core.sv`, `ip3_arch.md` 3.2, 4 |
 | 17 enc_acc | group phase, 행 shifter(NR개), lam_q, parity 망, last_o | `rtl/l1/enc_acc.sv`, `ip3_arch.md` 3.1 |
 | 18 L0 leaves | cyc_shift, popcnt, sync_fifo, ram_sdp, dec_rom | `rtl/l0/*.sv` |
+| 19 chan_emu_core | IP5 stream core: issue control, bit buffer, 상태 buffer, `xo_gen`, `ce_lane` x G, sideband 지연선(PL), pack, 출력 FIFO | `rtl/l2/chan_emu_core.sv`, `ip5_arch.md` 3.5, 4 |
+| 20 xo_gen | 재귀(J XOR 트리), word pipeline(NST단), scrambler, valid pipeline | `rtl/l0/xo_gen.sv`, `ip5_arch.md` 3.1 |
+| 21 ce_lane | `ce_state`, 탐색 6단, `ce_tmem` 읽기 포트, 출력 레지스터 | `rtl/l1/ce_lane.sv`, `rtl/l0/ce_state.sv`, `ip5_arch.md` 3.2, 3.4 |
+| 22 ce_tmem | 쓰기 decode, 탐색 단별 `ram_sdp` 6개 | `rtl/l0/ce_tmem.sv`, `ip5_arch.md` 3.3 |
+| 23 fer_top | `axil_slave` + `fer_csr` + `fer_loop` 배선(자기 로직 없음) | `rtl/l3/fer_top.sv`, `fer_arch.md` 10 |
+| 24 fer_loop | `dp_gen` x 2, state FIFO, 인코더, `chan_emu_core`, `llr_gen`, `llr_load`, 디코더, `out_pack`, `fer_cmp`, loop 제어 | `rtl/l3/fer_loop.sv`, `fer_arch.md` 2, 2.4 |
+| 25 fer_csr | 주소 decode, 설정 레지스터, LUT, 표 쓰기 포트, run 제어, ERR, shadow, 읽기 mux | `rtl/l3/fer_csr.sv`, `fer_arch.md` 10.1, 10.2 |
+| 26 dp_gen | seed 단, A 단(상태), B 단(메시지) | `rtl/l1/dp_gen.sv`, `fer_arch.md` 2.2 |
+| 27 sm_seed | digit-serial `rng_seed` | `rtl/l0/sm_seed.sv`, `fer_arch.md` 2.1 |
+| 28 fer_cmp | join, popcount, frame 결과, 계수기, 정지 규칙 | `rtl/l1/fer_cmp.sv`, `fer_arch.md` 2.3, 3 |
 
-- PS7 포트(M_AXI_GP0, S_AXI_HP), 인터커넥트, 드라이버는 아직 없다(N5). 1쪽에 "(plan)"으로만 그렸다. IP5 `chan_emu`와 FER loop top도 구현 전이라 점선 계획 상자다.
+- PS7 포트(M_AXI_GP0, S_AXI_HP), 인터커넥트, 드라이버는 아직 없다(N5). 1쪽에 "(plan)"으로만 그렸다. IP5 `chan_emu`와 FER loop top도 구현 전이라 점선 계획 상자다. (이 문장은 1쪽 기준이다. IP5와 FER loop는 G4 통과 뒤 19..28쪽에 RTL에서 읽어 그렸고, 1쪽의 계획 상자는 아직 고치지 않았다.) 19..28쪽의 출처는 2026-12-09 시점 RTL이다(커밋 id 없음, 각 페이지 머리 줄에 적음). 수치는 기본 빌드(G 10, WPS 4, OFD 16, DW 16, SFD 4, K 8192)이고 `[calc]`/`[measured]`는 `ip5_arch.md`, `fer_arch.md`의 표기를 따랐다.
 - 합성하지 않았으므로 LUT, BRAM, timing 값은 그리지 않았다.
 
 ### pipeline.drawio

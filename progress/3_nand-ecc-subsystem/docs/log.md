@@ -153,7 +153,7 @@
 - 남은 것: 자원 [추정] 6.5k~10k LUT(합성 수치 없음), timing 미확인. m128 frame 수가 적음 → N4-13 FER loop TB에서 보강.
 - 다음: N4-13 FER loop top(data PRNG, IP3 → IP5 → IP2 → IP1, CSR).
 
-## 2026-12-09: N4-13 FER loop stream/제어 top `fer_loop` G4 통과  [notion: pending]
+## 2026-12-09: N4-13 FER loop stream/제어 top `fer_loop` G4 통과  [notion: synced]
 - 한 일(hw-worker): 스펙 `spec/fer_arch.md`, RTL `rtl/l0/sm_seed.sv`(splitmix64 digit-serial), `rtl/l1/dp_gen.sv`(data PRNG, 2단), `rtl/l1/fer_cmp.sv`(비교와 계수기), `rtl/l3/fer_loop.sv`, TB 4개, cfg 8개(40 run), mutation 31개(`sim/mut/m413.py`). 기존 모듈 수정 없음.
 - 결과(수퍼바이저 재실행): 전체 회귀 **605 run fails 0**(wall 1,418 s), `make test` PASS, lint files 37 경고 0 오류 0. top은 frame마다 (idx, 정보 bit 오류 수, ok, iteration, unsat 수, frame 오류)를 C golden과 비교해 mismatch 0, 계수기 전부 일치. s32는 native `fer` 바이너리와 교차: hard 300 frame (fe 120, be 2,607, iters 3,498), soft 7 level 200 frame (fe 6, be 149, iters 934) 일치.
 - mutation: 31 중 30 KILLED(agent 실행), D3 1개는 동치(`zero_cw`에서 data가 0으로 고정되어 관측 불가). 수퍼바이저 표본 6개 재실행 결과 동일.
@@ -161,3 +161,14 @@
 - 결정과 근거(agent 발견, 검수에서 수용): (1) 채널 상태를 메시지 뒤에 보내면 KB > 1(s32, m128)에서 IP5가 상태를 기다리며 encoder가 막혀 deadlock → 상태를 한 frame 앞서 구하는 2단 `dp_gen`. (2) `sm_seed` abort 시 출력 덮어쓰기 bug 수정. (3) 기준 메시지는 codeword 저장 대신 두 번째 `dp_gen`으로 재생성(BRAM 0).
 - 한계: CSR 미구현(N4-14). m128은 3 run 41 frame. `fer.c`의 hist, raw BER 계수 없음. 자원 [추정]: 새 RTL 2.6k~4k LUT, loop 전체 33k~45k LUT(XC7Z020의 62~85 %), timing 미확인(후보: `sm_seed` 16x64 곱, `dp_gen` 2 step + scrambler).
 - 다음: N4-14 `fer_csr` + `fer_top`.
+
+## 2026-12-09: N4-14 FER loop CSR와 top (`fer_csr`, `fer_top`) G4 통과  [notion: pending]
+- 한 일(hw-worker): RTL `rtl/l3/fer_csr.sv`(AXI4-Lite 레지스터 맵, run 제어, busy 중 쓰기 규칙, LUT/TAB window, 계수기 LO/HI 쌍), `rtl/l3/fer_top.sv`(`axil_slave` + `fer_csr` + `fer_loop`, 배선만), TB 2개, cfg 4개(18 run), mutation 정의(`sim/mut/m414.py`), 스펙 `spec/fer_arch.md` 10절, `spec/hierarchy.md` 6.4. `fer_loop` 이하와 `axil_slave`는 수정 없음.
+- 결과(수퍼바이저 재실행): 전체 회귀 **623 run fails 0**(wall 2,290 s), `make test` PASS, lint files 39 tops 35 경고 0 오류 0. `fer_top`은 run마다 AXI BFM으로 읽은 계수기(FRAMES, FE, FE_INFO, UNDET, OK, ITMAX_OK, BE, ITERS)가 `fer.c` DPI golden과 mismatch 0(t8 38 run 960 frame, s32 10 run 105 frame, m128 5 run 30 frame [agent 보고 수치]). `fer_csr` 단독 TB는 매 cycle 레지스터 모델과 비교(10만~30만 cycle).
+- mutation: agent 23/23 KILLED. 수퍼바이저 표본 6개(C8, C10, C13, C17, T1, T2) 재실행 결과 동일.
+- 검수에서 고친 것(RTL 1줄, TB 모델, 스펙): 처음 구현은 busy가 아닐 때의 CTRL 쓰기가 같은 cycle의 done보다 우선이라, stop(CTRL = 2) 쓰기가 우연히 done cycle에 도착하면 done_sticky가 지워져 irq가 오르지 않았다(irq로 끝을 기다리는 드라이버가 멈춤). → done cycle에는 set 우선, 그 cycle에 받아들여진 start만 clear. coverage 항목 2개(`start_in_done_cycle`, `nostart_ctrl_in_done_cycle`)와 mutant C21(처음 동작) 추가, C8 재정의. 수정 뒤 `fer_csr` 9 run, `fer_top` 9 run PASS, lint 0, C8/C21 KILLED. mutation 합계 24/24.
+- agent 결정(검수에서 수용): BAD_CFG(ITER_MAX ∉ 1..63 또는 et = 3이면 start 거절), STATUS.busy = busy 또는 done cycle("busy 0이면 done_sticky 1"), busy 중 설정 전체 쓰기 금지, TAB은 쓰기 전용.
+- 다이어그램(doc-writer): `docs/diagrams/architecture.drawio` 19~28쪽(IP5 4쪽, FER loop 6쪽)과 SVG, `docs/diagrams/fer_csr_run.md`(Mermaid, 렌더링 미확인). 21, 22쪽은 수퍼바이저가 렌더링 확인.
+- 사고: agent의 대기 명령 2개가 명령행에 프로젝트 경로와 모듈 이름을 담고 있었음(agent가 발견 즉시 중단, 이후 포인터 파일 방식).
+- 한계: top TB는 run 마지막 cycle 근처의 쓰기를 만들지 않음(단독 TB가 다룸). 자원 [추정] CSR 약 800 FF, 0.5k~0.6k LUT. 100 MHz timing 미확인. 1쪽(system) 그림의 IP5/FER loop는 아직 "plan" 상자.
+- 다음: N5 시스템 통합(G5).

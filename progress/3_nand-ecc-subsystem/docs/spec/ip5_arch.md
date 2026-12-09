@@ -5,6 +5,7 @@
 - 근거: `hierarchy.md` 6.3(초안), `scope.md` 4.7(자원 [추정]), 5.1(FER loop), `channel.md` 7절(xoshiro128\*\* + 이산 역CDF, 권고 G4), `numeric.md` 2절(난수 소비 순서), 3.1~3.2(격자, 표, 셀 샘플).
 - golden: `model/src/gapi.c` `g_frame`(frame), `chan_sample`(`sense.c`, 셀), `g_rng_words`, `g_ch_state`, `g_ch_q`, `g_ch_T`. DPI(`tb/dpi/gdpi.c`, 이번에 함수만 추가): `gd_rng_words`, `gd_rng_state`, `gd_ch_T`, `gd_ch_state`, `gd_ch_q`. `model/src`는 바꾸지 않았다.
 - 표기: **[계산]** 식이나 RTL 구조, 스크립트(`docs/spec/ip5calc.py` → `ip5calc.txt`)에서 센 값, **[측정]** Questa 시뮬레이션에서 잰 값, **[추정]** 가정이 들어간 값(LUT 매핑 등). 합성 수치는 없다.
+- 그림(draw.io, 2026-12-09, RTL에서 읽어 그림): `docs/diagrams/architecture.drawio` 19쪽 `chan_emu_core`(`svg/architecture_p19.svg`), 20쪽 `xo_gen`, 21쪽 `ce_lane`(`ce_state` 포함), 22쪽 `ce_tmem`. 생성: `docs/diagrams/gen/arch.py`. 1쪽 system의 IP5 상자는 아직 계획 상자다.
 
 ## 1. 요약
 
