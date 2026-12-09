@@ -152,3 +152,12 @@
   - 고친 것(TB만, RTL 변경 없음): `tb_ce_tmem` 검사 시점이 한 cycle 일렀음(처음 6 run FAIL의 원인). `tb_chan_emu_core` watchdog이 idle 대기 구간을 보지 않아 mutant C6에서 600 s timeout → 조건을 넓힌 뒤 C6 KILLED, core 19 run 재통과.
 - 남은 것: 자원 [추정] 6.5k~10k LUT(합성 수치 없음), timing 미확인. m128 frame 수가 적음 → N4-13 FER loop TB에서 보강.
 - 다음: N4-13 FER loop top(data PRNG, IP3 → IP5 → IP2 → IP1, CSR).
+
+## 2026-12-09: N4-13 FER loop stream/제어 top `fer_loop` G4 통과  [notion: pending]
+- 한 일(hw-worker): 스펙 `spec/fer_arch.md`, RTL `rtl/l0/sm_seed.sv`(splitmix64 digit-serial), `rtl/l1/dp_gen.sv`(data PRNG, 2단), `rtl/l1/fer_cmp.sv`(비교와 계수기), `rtl/l3/fer_loop.sv`, TB 4개, cfg 8개(40 run), mutation 31개(`sim/mut/m413.py`). 기존 모듈 수정 없음.
+- 결과(수퍼바이저 재실행): 전체 회귀 **605 run fails 0**(wall 1,418 s), `make test` PASS, lint files 37 경고 0 오류 0. top은 frame마다 (idx, 정보 bit 오류 수, ok, iteration, unsat 수, frame 오류)를 C golden과 비교해 mismatch 0, 계수기 전부 일치. s32는 native `fer` 바이너리와 교차: hard 300 frame (fe 120, be 2,607, iters 3,498), soft 7 level 200 frame (fe 6, be 149, iters 934) 일치.
+- mutation: 31 중 30 KILLED(agent 실행), D3 1개는 동치(`zero_cw`에서 data가 0으로 고정되어 관측 불가). 수퍼바이저 표본 6개 재실행 결과 동일.
+- [측정] 처리율: m128 G 10 저잡음 평균 922.0 cycle/frame(IP5/`llr_gen` 한계), iteration 20 실패 시 5,520 = 276·20, ET-A 6 iteration 1,696.
+- 결정과 근거(agent 발견, 검수에서 수용): (1) 채널 상태를 메시지 뒤에 보내면 KB > 1(s32, m128)에서 IP5가 상태를 기다리며 encoder가 막혀 deadlock → 상태를 한 frame 앞서 구하는 2단 `dp_gen`. (2) `sm_seed` abort 시 출력 덮어쓰기 bug 수정. (3) 기준 메시지는 codeword 저장 대신 두 번째 `dp_gen`으로 재생성(BRAM 0).
+- 한계: CSR 미구현(N4-14). m128은 3 run 41 frame. `fer.c`의 hist, raw BER 계수 없음. 자원 [추정]: 새 RTL 2.6k~4k LUT, loop 전체 33k~45k LUT(XC7Z020의 62~85 %), timing 미확인(후보: `sm_seed` 16x64 곱, `dp_gen` 2 step + scrambler).
+- 다음: N4-14 `fer_csr` + `fer_top`.

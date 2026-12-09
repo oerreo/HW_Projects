@@ -228,4 +228,27 @@ L3  ldpc_enc_top      IP3 top: axil_slave + ldpc_enc_csr + axi_rd_eng + ldpc_enc
 | `ce_tmem` | L0 | `NS`(2, 4, 8) | 쓰기 `we_i`, `ws_i[3]`, `wj_i[6]`, `wd_i[32]`; 단별 읽기 포트 6개 `re_i[6]`, `rs_i[18]`, `rm_i[36]` → `rd_o[192]` (`ram_sdp` x 6) | 1 | TB 모델 |
 | `ce_lane` | L1 | - | `cfg_npt_i[6]`, `cfg_ob_i[2]`, `cfg_sof_i[24]`, `tw_*`, `in_v_i`, `bit_i`, `r1_i[32]`, `u_i[32]` → `q_v_o`, `q_o[6]` | `LATENCY = 7`, 1 셀/cycle | `gd_ch_q` |
 | `chan_emu_core` | L2 | `G`(1, 2, 5, 10), `WPS`, `OFD`(≥ 2); `ldpc_code_pkg`의 N | `cfg_*`, `tw_*`, state `st_valid_i/st_ready_o/st_i[128]`, 입력 `in_valid_i/in_ready_o/in_data_i[64]`(IP3 출력 형식), 출력 `out_valid_o/out_ready_i/out_data_o[64]/out_last_o`(`llr_gen` 형식 2), `idle_o` | 처리율 NGR = ceil(N/G) cycle/codeword(m128 G 10: 922), 첫 입력 → 첫 출력 R + XL + 8 | `gd_frame`(frame 단위 bit-exact) |
-- 남은 것(N4-13): CSR/AXI wrapper(표 창, `cfg_*`, busy 중 쓰기 규칙), FER loop top(data PRNG → IP3 → IP5 → IP2 → IP1 → 비교/계수기, IP5 state FIFO). 보드 FER loop의 bit-exact 확인은 앞쪽 1e5 codeword의 C replay(`scope.md` 5.1).
+- 남은 것(N4-13): CSR/AXI wrapper(표 창, `cfg_*`, busy 중 쓰기 규칙). FER loop top은 6.4절(N4-13). 보드 FER loop의 bit-exact 확인은 앞쪽 1e5 codeword의 C replay(`scope.md` 5.1).
+
+### 6.4 FER loop top `fer_loop` (N4-13, 원본 `fer_arch.md`)
+- 책임: PL 안에서 frame을 스스로 만들어(`fer.c`의 frame: `rng_seed(seed, f0 + f)`, 메시지, encoder, 채널, LLR) IP1로 복호하고 정보 bit를 다시 만든 기준 메시지와 비교해 `fer.c`와 같은 계수기를 낸다. DDR 경로 없음. top, 제어, glue는 전부 RTL. 하위 IP(`ldpc_enc_core`, `chan_emu_core`, `llr_gen`, `llr_load`, `ldpc_dec_core`, `out_pack`, `sync_fifo`)는 수정 없이 인스턴스.
+- 트리:
+```
+L3  fer_loop        인스턴스, 배선, loop 제어(busy, 발행/완료 수, 종료, stop, cycle 계수)          RTL
+      L1  dp_gen x 2      data PRNG(frame 상태 → IP5 state FIFO, 메시지 → IP3) / 기준 PRNG(메시지 → fer_cmp)    RTL
+                          seed 단 → A 단(skip pass로 메시지 뒤 상태를 먼저 냄) → B 단(메시지), A가 B보다 한 frame 앞섬
+            L0  sm_seed     rng_seed(splitmix64) digit-serial, 상수 곱 5번                                   RTL
+      L0  sync_fifo       IP5 state FIFO (W 128, SFD)
+      L2  ldpc_enc_core, chan_emu_core, ldpc_dec_core;  L1  llr_gen(fmt 2), llr_load, out_pack   (기존, 수정 없음)
+      L1  fer_cmp         out_pack beat(정보 KB + 상태 1) 대 기준 메시지, frame 결과, 계수기, 정지 규칙        RTL
+            L0  popcnt      (N 64, PIPE 1)
+```
+
+| 모듈 | 계층 | parameter | 포트 요약 | latency | golden |
+|---|---|---|---|---|---|
+| `sm_seed` | L0 | `DW`(1, 2, 4, 8, 16, 32, 64) | `start_i`, `seed_i[64]`, `stream_i[64]`, `abort_i` → `busy_o`, `done_o`, `st_o[128]` | `LATENCY = 5·64/DW + 1`(DW 16: 21) | `gd_rng_state(seed, stream, 0)` |
+| `dp_gen` | L1 | `K`(64의 배수), `DW` | `start_i`(seed, f0, nfr, zero 표본), `stop_i`, `abort_i` → 상태 `s_valid/s_ready/s_data[128]`(frame f의 상태는 f의 첫 beat 전, f−1의 메시지와 겹칠 수 있음), 메시지 `m_valid/m_ready/m_data[64]`, `fin_o`, `busy_o`. 단: seed(`sm_seed`) → A(skip pass, 상태 출력) → B(메시지) | frame 간격 max(LATENCY + 1, KB + 3), start → 첫 상태 LATENCY + KB + 3, 첫 beat LATENCY + KB + 5 | `gd_rng_words`, `gd_rng_state` |
+| `fer_cmp` | L1 | `K` | `clr_i`(nfr, max_fe 표본), `h_*`(out_pack beat), `r_*`(기준 beat) → `wr_done_o`, `fr_*`(frame 결과), `cnt_*`, `hit_o`, `frz_o` | 상태 beat handshake → `fr_valid_o` 1 cycle, 계수기 그다음 cycle | TB 참조 모델(`fer.c` 계수 규칙) |
+| `fer_loop` | L3 | `G`, `DW`, `SFD`(≥ 2), `ENC_OFD`, `CE_OFD`, `P`, `SH_PIPE`, `QD`, `ET_LAT` | `cfg_*`(seed, f0, nfr, max_fe, zero, iter_max, et, npt, ob, sof), `lut_i`, `tw_*`, `start_i`, `stop_i` → `busy_o`, `done_o`, `cnt_*`, `cyc_o`, `fr_*` | frame 간격 = 단계 최대(`fer_arch.md` 5) | `gd_frame` + `gd_decode`(`fer.c` frame 루프) |
+- 검증: `tb/sm_seed`, `tb/dp_gen`, `tb/fer_cmp`, `tb/fer_loop`, cfg `sim/tests/sm_seed.cfg`, `dp_gen_{t8,m128}.cfg`, `fer_cmp_{t8,m128}.cfg`, `fer_loop_{t8,s32,m128}.cfg`. 결과는 `fer_arch.md` 7절.
+- 남은 것: AXI-Lite CSR(`fer_csr` + `axil_slave`, 표/LUT 창, 계수기 읽기) → `fer_top`. `fer_arch.md` 9절.
