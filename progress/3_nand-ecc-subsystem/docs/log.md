@@ -172,3 +172,13 @@
 - 사고: agent의 대기 명령 2개가 명령행에 프로젝트 경로와 모듈 이름을 담고 있었음(agent가 발견 즉시 중단, 이후 포인터 파일 방식).
 - 한계: top TB는 run 마지막 cycle 근처의 쓰기를 만들지 않음(단독 TB가 다룸). 자원 [추정] CSR 약 800 FF, 0.5k~0.6k LUT. 100 MHz timing 미확인. 1쪽(system) 그림의 IP5/FER loop는 아직 "plan" 상자.
 - 다음: N5 시스템 통합(G5).
+
+## 2026-12-09: N5-1, N5-2 시스템 통합(G5) 준비 완료, 사용자 빌드 대기  [notion: pending]
+- 결정(오케스트레이터): 보드 빌드를 둘로 나눔. 빌드 A = `ldpc_dec_top` + `ldpc_enc_top`(DDR batch, workload A), 빌드 F = `fer_top`(FER loop). 근거: FER loop 전체가 XC7Z020의 62~85 % [추정]라 한 bitstream에 다 넣지 않는다.
+- N5-1(hw-worker): `spec/system.md`, `fpga/sys/sw/`(hal, 드라이버, 빌드 A/F 프로그램), `fpga/sys/test/`(호스트 테스트, IP C 모델), `tb/sys_a`, `tb/sys_f`, cfg 6개(29 run). 보드 프로그램 소스를 수정 없이 DPI로 실제 top RTL 위에서 실행(`io32`가 AXI-Lite BFM을 구동, HP memory model의 저장소는 C cache 모델의 DDR image라 flush/invalidate 누락이 비교에서 드러남). RTL과 `model/src` 수정 없음, 통합 중 RTL bug 없음.
+- N5-1 결과(수퍼바이저 재실행): 전체 회귀 **652 run fails 0**(wall 1,919 s), lint files 39 경고 0, `make test` PASS, 호스트 테스트 16항목 PASS. [agent 보고] 빌드 A codeword 6,066개(t8 4,010, s32 760, m128 1,296), 입력 형식 0/1/2, mask 0/1/3/7, batch 1~64. 빌드 F 계수기 8개가 ARM replay와 일치(replay frame 3,363). 음성 시험(결함 주입 4종, 대기 한도, watchdog)이 기대대로 검출.
+- N5-2(hw-worker): `fpga/sys/`의 `create_project.tcl`, `build.tcl`, `filelist.tcl`, `src/*_bd.v`(Verilog shell 3개), `sw/xsct_build.tcl`, `README.md`, 검사 스크립트. HP의 AXI4 → AXI3 변환은 master마다 1 → 1 interconnect(앞 프로젝트와 같은 방식).
+- N5-2 결과(수퍼바이저 재실행): shell lint 8구성 경고 0 오류 0, filelist 검사 25항목 PASS, Tcl stub 검사 45 run PASS. **Vivado, XSCT는 이 서버에서 실행하지 않았다.** Tcl의 PS7 속성, interrupt 연결, module reference, XSCT 명령은 전부 미검증(`fpga/sys/README.md` 9절, `system.md` 12절). 앞 프로젝트의 스크립트도 사용자가 돌린 결과가 아직 없어 근거가 되지 못한다.
+- 드라이버에서 정한 것: run이 끝난 뒤 도착한 stop(CTRL = 2)은 idle의 CTRL 쓰기라 done_sticky와 irq를 지운다. 프로그램은 stop 직후 STATUS가 0이면 "stop 전에 끝남"으로 처리한다(`system.md` 5.3). CSR 규칙은 바꾸지 않음.
+- 한계: 빌드 F에서 decoder P < Z(`FER_P=64`) 대안은 `fer_top` 수준의 시뮬레이션 근거가 없다(자원 초과 시 요청 전에 run을 추가해 확인). ARM 컴파일은 stub BSP 헤더의 문법 검사뿐. 100 MHz timing과 자원은 합성 전까지 모름.
+- 다음: 사용자 빌드(`fpga/sys/README.md` 3절: 빌드 A → 실행 → 빌드 F → 실행, 리포트와 UART 로그를 `fpga/results/`로). 그동안 다이어그램 1쪽(system) 갱신.
