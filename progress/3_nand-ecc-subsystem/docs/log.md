@@ -162,7 +162,7 @@
 - 한계: CSR 미구현(N4-14). m128은 3 run 41 frame. `fer.c`의 hist, raw BER 계수 없음. 자원 [추정]: 새 RTL 2.6k~4k LUT, loop 전체 33k~45k LUT(XC7Z020의 62~85 %), timing 미확인(후보: `sm_seed` 16x64 곱, `dp_gen` 2 step + scrambler).
 - 다음: N4-14 `fer_csr` + `fer_top`.
 
-## 2026-12-09: N4-14 FER loop CSR와 top (`fer_csr`, `fer_top`) G4 통과  [notion: pending]
+## 2026-12-09: N4-14 FER loop CSR와 top (`fer_csr`, `fer_top`) G4 통과  [notion: synced]
 - 한 일(hw-worker): RTL `rtl/l3/fer_csr.sv`(AXI4-Lite 레지스터 맵, run 제어, busy 중 쓰기 규칙, LUT/TAB window, 계수기 LO/HI 쌍), `rtl/l3/fer_top.sv`(`axil_slave` + `fer_csr` + `fer_loop`, 배선만), TB 2개, cfg 4개(18 run), mutation 정의(`sim/mut/m414.py`), 스펙 `spec/fer_arch.md` 10절, `spec/hierarchy.md` 6.4. `fer_loop` 이하와 `axil_slave`는 수정 없음.
 - 결과(수퍼바이저 재실행): 전체 회귀 **623 run fails 0**(wall 2,290 s), `make test` PASS, lint files 39 tops 35 경고 0 오류 0. `fer_top`은 run마다 AXI BFM으로 읽은 계수기(FRAMES, FE, FE_INFO, UNDET, OK, ITMAX_OK, BE, ITERS)가 `fer.c` DPI golden과 mismatch 0(t8 38 run 960 frame, s32 10 run 105 frame, m128 5 run 30 frame [agent 보고 수치]). `fer_csr` 단독 TB는 매 cycle 레지스터 모델과 비교(10만~30만 cycle).
 - mutation: agent 23/23 KILLED. 수퍼바이저 표본 6개(C8, C10, C13, C17, T1, T2) 재실행 결과 동일.
