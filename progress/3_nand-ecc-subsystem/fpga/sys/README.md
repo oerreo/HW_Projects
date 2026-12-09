@@ -128,7 +128,7 @@ RTL parameter만 바꾸는 것(RTL 수정 없음)이다. 시뮬레이션 근거 
 | 빌드 | 인자 (`create_project.tcl`) | 효과 [추정] | 시뮬레이션 근거 |
 |---|---|---|---|
 | F | `FER_G=5` (다음 `FER_G=2`) | IP5 lane 절반: IP5 [추정] 6.5k~10k LUT 중 약 절반 감소(`ip5_arch.md` 7.2), frame 생성 속도 절반 | `sys_f_t8` G 5, G 1, `fer_top_t8` G 1/5, `fer_loop` t8 G 1/2/5, s32 G 5, `chan_emu_core_m128` G 5 |
-| F | `FER_P=64` | decoder lane 절반: CNU/VNU 배열과 shifter 축소, iteration당 cycle 약 2배 | **fer_loop/fer_top 수준에서 P < Z는 시뮬레이션하지 않았다**(decoder 단독은 `ldpc_dec_top_m128` `p64`). 이 대안을 요청하기 전에 `fer_top` TB에 P 64 run을 추가해 이쪽에서 먼저 확인한다 |
+| F | `FER_P=64` | decoder lane 절반: CNU/VNU 배열과 shifter 축소, iteration당 cycle 약 2배 | `fer_top_m128`의 `m128_p64`(P 64, G 10), `m128_p64g5`(P 64, G 5): 계수기와 frame 결과가 golden과 mismatch 0(2026-12-09 추가). decoder 단독은 `ldpc_dec_top_m128` `p64` |
 | A | `DEC_P=64` | 같음(IP1) | `ldpc_dec_top_m128` `p64`, `sys_a_t8` P 4 |
 | 둘 | `FCLK_MHZ=50` | timing 여유 2배. IP 처리 시간 2배 | 클럭 무관(동기 설계, CDC 없음) |
 

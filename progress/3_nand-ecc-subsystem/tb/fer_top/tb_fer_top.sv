@@ -32,7 +32,8 @@
 module tb_fer_top #(
   parameter int G   = 10,
   parameter int DW  = 16,
-  parameter int SFD = 4
+  parameter int SFD = 4,
+  parameter int P   = ldpc_code_pkg::Z   // decoder lanes (P < Z: the reduced build option of fpga/sys)
 );
   import tb_util_pkg::*;
   import gdpi_pkg::*;
@@ -59,7 +60,7 @@ module tb_fer_top #(
   logic [3:0]        wstrb;
   logic [1:0]        bresp, rresp;
 
-  fer_top #(.ADDR_W(ADDR_W), .G(G), .DW(DW), .SFD(SFD)) dut (
+  fer_top #(.ADDR_W(ADDR_W), .G(G), .DW(DW), .SFD(SFD), .P(P)) dut (
     .clk, .rst_n,
     .s_axi_awaddr_i (awaddr), .s_axi_awprot_i (awprot), .s_axi_awvalid_i (awvalid), .s_axi_awready_o (awready),
     .s_axi_wdata_i (wdata), .s_axi_wstrb_i (wstrb), .s_axi_wvalid_i (wvalid), .s_axi_wready_o (wready),
