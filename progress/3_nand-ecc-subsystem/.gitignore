@@ -4,6 +4,7 @@ data/third_party/
 data/vec/
 # build products
 fpga/sw/test/build/
+fpga/sys/test/build/
 model/build/
 # job files and scratch outputs of long runs
 .job*
