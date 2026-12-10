@@ -183,7 +183,7 @@
 - 한계: 빌드 F에서 decoder P < Z(`FER_P=64`) 대안은 `fer_top` 수준의 시뮬레이션 근거가 없다(자원 초과 시 요청 전에 run을 추가해 확인). ARM 컴파일은 stub BSP 헤더의 문법 검사뿐. 100 MHz timing과 자원은 합성 전까지 모름.
 - 다음: 사용자 빌드(`fpga/sys/README.md` 3절: 빌드 A → 실행 → 빌드 F → 실행, 리포트와 UART 로그를 `fpga/results/`로). 그동안 다이어그램 1쪽(system) 갱신.
 
-## 2026-12-09: 빌드 F의 decoder lane 축소(P = 64) 대안을 `fer_top` 수준에서 확인  [notion: pending]
+## 2026-12-09: 빌드 F의 decoder lane 축소(P = 64) 대안을 `fer_top` 수준에서 확인  [notion: synced]
 - 한 일(수퍼바이저): `tb/fer_top/tb_fer_top.sv`에 parameter `P` 추가(`fer_top`에 전달), `sim/tests/fer_top_m128.cfg`에 run 2개 추가(`m128_p64`: P 64, G 10, 3 run 19 frame / `m128_p64g5`: P 64, G 5, 2 run 12 frame). RTL 수정 없음.
 - 결과: `fer_top_m128` 4 run 전부 PASS, frames/counters/registers/protocol mismatch 0. generic 적용은 optimizer 인자와 cycle 수로 확인(iteration당 약 563 cycle, P = Z일 때 약 285 cycle).
 - 앞 항목의 한계 "`FER_P=64`는 `fer_top` 수준의 시뮬레이션 근거가 없다"는 해소. 자원과 timing은 여전히 합성 전까지 모름.
